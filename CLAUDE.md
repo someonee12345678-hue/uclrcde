@@ -1,0 +1,1 @@
+Follow AGENTS.md in this folder. It holds this repository's rules for every AI builder. A scheduled builder run also follows BUILDER_RUNBOOK.md in the APCCS repository (someonee12345678-hue/apccs), step by step.
