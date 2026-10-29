@@ -1,0 +1,14 @@
+# Never commit a database or anything from a working data folder:
+# a real user's case notes could end up in them.
+state/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Python's own cache files
+__pycache__/
+*.pyc
