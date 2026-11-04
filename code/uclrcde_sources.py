@@ -777,3 +777,43 @@ __all__ = [
     "a2aj_search",
     "fetch_and_lock_a2aj_document",
 ]
+
+
+def verify_quote_in_passage(quote: str, passage: str) -> dict:
+    """Verify the first normalized match whose edges are whole-word boundaries.
+
+    This LS-B definition intentionally replaces the earlier function at
+    runtime while retaining its normalization, original-index map and result
+    shape. Only adjacent letters and digits make a boundary invalid.
+    """
+    if not isinstance(quote, str) or not quote.strip():
+        raise ValueError("quote must be a non-empty string")
+    if not isinstance(passage, str):
+        raise ValueError("passage must be a string")
+    normalized_quote, _ = normalize_for_quote_match(quote)
+    normalized_passage, index_map = normalize_for_quote_match(passage)
+    if not normalized_quote:
+        raise ValueError("quote must contain non-whitespace text")
+    search_from = 0
+    while True:
+        match_at = normalized_passage.find(normalized_quote, search_from)
+        if match_at < 0:
+            return {"verified": False, "status": "NOT_FOUND"}
+        match_end = match_at + len(normalized_quote)
+        starts_word = normalized_quote[0].isalnum()
+        ends_word = normalized_quote[-1].isalnum()
+        left_ok = not starts_word or match_at == 0 or not normalized_passage[match_at - 1].isalnum()
+        right_ok = not ends_word or match_end == len(normalized_passage) or not normalized_passage[match_end].isalnum()
+        if left_ok and right_ok:
+            original_start = index_map[match_at]
+            minimum_end = index_map[match_end - 1] + 1
+            for original_end in range(minimum_end, len(passage) + 1):
+                candidate, _ = normalize_for_quote_match(passage[original_start:original_end])
+                if candidate == normalized_quote:
+                    return {
+                        "verified": True,
+                        "char_offset": original_start,
+                        "end_offset": original_end,
+                        "original_text": passage[original_start:original_end],
+                    }
+        search_from = match_at + 1
