@@ -687,3 +687,222 @@ def source_notice_for(db_path, doc_id: str) -> str:
             + ". Contains information licensed under the Open Government Licence – Canada."
         )
     return _source_notice_for_lsb(db_path, doc_id)
+
+
+# ---------------------------------------------------------------------------
+# Batch LS-D, appended. Canary: CREDIT = VERBATIM -> anchor
+# BC licence statement, "current to" dates, pending changes, release check.
+# BC_LAW_CREDIT above stays as it is, but nothing new uses it.
+# ---------------------------------------------------------------------------
+
+BC_KPL_VERSION = "1.1"
+BC_KPL_LICENCE_URL = "https://free.bcpublications.ca/standards/Licence.html"
+BC_KPL_CHECKED_ON = "2026-11-04"
+BC_KPL_STATEMENT = (
+    "These materials contain information that has been derived from information originally made "
+    "available by the Province of British Columbia at: http://www.bclaws.gov.bc.ca and this "
+    "information is being used in accordance with the King's Printer Licence – British Columbia "
+    "available at: https://www.bclaws.gov.bc.ca/standards/Licence.html. They have not, however, been "
+    "produced in affiliation with, or with the endorsement of, the Province of British Columbia and "
+    "THESE MATERIALS ARE NOT AN OFFICIAL VERSION."
+)
+BC_KPL_STATEMENT_SHA256 = "7a463e1b4a83751245f0e64f1f9b0d206901e321f42c85c10278bf0e5c2b3645"
+
+_BC_DATASETS = ("LEGISLATION-BC", "REGULATIONS-BC")
+_BC_URL_PREFIXES = ("https://www.bclaws.gov.bc.ca/", "https://free.bcpublications.ca/")
+_BC_CHANGE_KINDS = ("repealed", "re-enacted", "amended", "added")
+_TLC_CITATION_RE = re.compile(r"^\d{4}-\d{1,3}-\d{1,4}$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+_BC_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS bc_law_currency ("
+    "doc_id TEXT NOT NULL REFERENCES source_documents(doc_id), current_to TEXT NOT NULL, "
+    "source_url TEXT NOT NULL, checked_by TEXT NOT NULL, recorded_at TEXT NOT NULL, "
+    "PRIMARY KEY (doc_id, current_to))",
+    "CREATE TABLE IF NOT EXISTS bc_pending_changes ("
+    "doc_id TEXT NOT NULL REFERENCES source_documents(doc_id), section_ref TEXT NOT NULL, "
+    "change TEXT NOT NULL, amending_citation TEXT NOT NULL, in_force_rule TEXT NOT NULL, "
+    "tlc_url TEXT NOT NULL, recorded_at TEXT NOT NULL, "
+    "PRIMARY KEY (doc_id, section_ref, amending_citation))",
+)
+
+
+def _bc_iso_date(value, field: str) -> date:
+    if not isinstance(value, str) or not _ISO_DATE_RE.match(value):
+        raise ValueError(f"{field} must be an ISO date (YYYY-MM-DD)")
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{field} must be a real ISO date (YYYY-MM-DD)") from None
+
+
+def _bc_url(value, field: str) -> str:
+    if not isinstance(value, str) or not value.startswith(_BC_URL_PREFIXES):
+        raise ValueError(f"{field} must start with https://www.bclaws.gov.bc.ca/ or https://free.bcpublications.ca/")
+    return value
+
+
+def _bc_is_bc_law(conn, doc_id: str) -> bool:
+    if not _table_exists(conn, "source_provenance"):
+        return False
+    row = conn.execute("SELECT dataset FROM source_provenance WHERE doc_id = ?", (doc_id,)).fetchone()
+    return row is not None and row[0] in _BC_DATASETS
+
+
+def _bc_open_for_law(db_path, doc_id):
+    """Open the database and return (conn, doc_id) for a locked BC law, else raise ValueError."""
+    doc_id = _required_text(doc_id, "doc_id")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        core._verified_document(conn, doc_id)
+        if not _bc_is_bc_law(conn, doc_id):
+            raise ValueError("doc_id is not a locked BC law (LEGISLATION-BC or REGULATIONS-BC)")
+        with conn:
+            for statement in _BC_SCHEMA:
+                conn.execute(statement)
+    except Exception:
+        conn.close()
+        raise
+    return conn, doc_id
+
+
+def record_bc_law_currency(db_path, doc_id, current_to, source_url, checked_by, today):
+    """Record the date a BC law is 'current to', add-only. Returns True if a row was added."""
+    current = _bc_iso_date(current_to, "current_to")
+    today_date = _bc_iso_date(today, "today")
+    if current > today_date:
+        raise ValueError("current_to cannot be after today")
+    _bc_url(source_url, "source_url")
+    checked_by = _required_text(checked_by, "checked_by")
+    conn, doc_id = _bc_open_for_law(db_path, doc_id)
+    try:
+        with conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO bc_law_currency (doc_id, current_to, source_url, checked_by, recorded_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (doc_id, current_to, source_url, checked_by, datetime.now(timezone.utc).isoformat(timespec="seconds")),
+            )
+            return cur.rowcount == 1
+    finally:
+        conn.close()
+
+
+def latest_bc_law_currency(db_path, doc_id):
+    """Return {'current_to', 'source_url'} for the latest recorded date, or None."""
+    doc_id = _required_text(doc_id, "doc_id")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        if not _table_exists(conn, "bc_law_currency"):
+            return None
+        row = conn.execute(
+            "SELECT current_to, source_url FROM bc_law_currency WHERE doc_id = ? ORDER BY current_to DESC LIMIT 1",
+            (doc_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return None if row is None else {"current_to": row[0], "source_url": row[1]}
+
+
+def record_bc_pending_change(db_path, doc_id, section_ref, change, amending_citation, in_force_rule, tlc_url):
+    """Record a BC change passed but not yet in force, add-only. Returns True if a row was added."""
+    section_ref = _required_text(section_ref, "section_ref")
+    if change not in _BC_CHANGE_KINDS:
+        raise ValueError("change must be one of: " + ", ".join(_BC_CHANGE_KINDS))
+    if not isinstance(amending_citation, str) or not _TLC_CITATION_RE.match(amending_citation):
+        raise ValueError("amending_citation must look like 2099-99-31")
+    if in_force_rule != "by regulation":
+        _bc_iso_date(in_force_rule, "in_force_rule")
+    _bc_url(tlc_url, "tlc_url")
+    conn, doc_id = _bc_open_for_law(db_path, doc_id)
+    try:
+        with conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO bc_pending_changes (doc_id, section_ref, change, amending_citation, "
+                "in_force_rule, tlc_url, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (doc_id, section_ref, change, amending_citation, in_force_rule, tlc_url,
+                 datetime.now(timezone.utc).isoformat(timespec="seconds")),
+            )
+            return cur.rowcount == 1
+    finally:
+        conn.close()
+
+
+def list_bc_pending_changes(db_path, doc_id, section_ref=None):
+    """List pending changes ordered by section_ref then amending_citation."""
+    doc_id = _required_text(doc_id, "doc_id")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        if not _table_exists(conn, "bc_pending_changes"):
+            return []
+        sql = ("SELECT section_ref, change, amending_citation, in_force_rule, tlc_url "
+               "FROM bc_pending_changes WHERE doc_id = ?")
+        params = [doc_id]
+        if section_ref is not None:
+            sql += " AND section_ref = ?"
+            params.append(section_ref)
+        sql += " ORDER BY section_ref, amending_citation"
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+    keys = ("section_ref", "change", "amending_citation", "in_force_rule", "tlc_url")
+    return [dict(zip(keys, row)) for row in rows]
+
+
+_source_notice_for_lsc = source_notice_for
+
+
+def source_notice_for(db_path, doc_id, today=None, stale_after_days=200):
+    """Return the exact BC licence notice for a BC law, else LS-C02's notice."""
+    doc_id = _required_text(doc_id, "doc_id")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        core._verified_document(conn, doc_id)
+        is_bc = _bc_is_bc_law(conn, doc_id)
+    finally:
+        conn.close()
+    if not is_bc:
+        return _source_notice_for_lsc(db_path, doc_id)
+    today_date = _bc_iso_date(today, "today") if today is not None else None
+    lines = [BC_KPL_STATEMENT]
+    latest = latest_bc_law_currency(db_path, doc_id)
+    if latest is None:
+        lines.append("Currency date not recorded. Check BC Laws before relying on this text.")
+    else:
+        lines.append("Current to " + latest["current_to"] + " (from BC Laws).")
+        if today_date is not None:
+            age = (today_date - date.fromisoformat(latest["current_to"])).days
+            if age > stale_after_days:
+                lines.append("This copy may be out of date. Check BC Laws for a newer version.")
+    if list_bc_pending_changes(db_path, doc_id):
+        lines.append(
+            "Changes to this law have been passed but are not yet in force. See the Table of Legislative Changes."
+        )
+    return "\n".join(lines)
+
+
+def check_bc_licence_release(record, today, max_age_days=30):
+    """Check a hand-filled licence record before a public release. Never goes online."""
+    reasons = []
+    rec = record if isinstance(record, dict) else {}
+    if rec.get("licence_version") != BC_KPL_VERSION:
+        reasons.append(
+            "The licence version does not match " + BC_KPL_VERSION + ", so the licence may have changed. "
+            "Re-check the statement by hand against the live licence page (licence s.9.1)."
+        )
+    if rec.get("statement_sha256") != BC_KPL_STATEMENT_SHA256:
+        reasons.append("The statement fingerprint does not match the required BC licence statement.")
+    checked_on = rec.get("checked_on")
+    try:
+        checked_date = _bc_iso_date(checked_on, "checked_on")
+        today_date = _bc_iso_date(today, "today")
+    except ValueError:
+        reasons.append("The check date is missing or is not a real date (YYYY-MM-DD).")
+    else:
+        if checked_date > today_date:
+            reasons.append("The check date is in the future.")
+        elif (today_date - checked_date).days > max_age_days:
+            reasons.append(f"The licence was last checked more than {max_age_days} days ago. Check it again.")
+    checked_by = rec.get("checked_by")
+    if not isinstance(checked_by, str) or not checked_by.strip():
+        reasons.append("Say who checked the licence (checked_by is empty).")
+    return {"status": "FAIL" if reasons else "PASS", "reasons": reasons}
