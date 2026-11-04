@@ -149,7 +149,7 @@ class UclrcdeBatchLSBTests(unittest.TestCase):
         self.assertEqual(ordered, sorted(ordered))
         self.assertIn(oracle.RULES_CARD, package["package_text"])
         self.assertIn("Use the official form instructions.", package["package_text"])
-        self.assertIn(oracle.BC_LAW_CREDIT, package["package_text"])
+        self.assertIn(oracle.BC_KPL_STATEMENT, package["package_text"])
         self.assertEqual(set(json.loads(oracle.ANSWER_FORM)), {"claims", "not_in_my_files", "missing_from_document", "rules_version_used"})
         self.assertEqual(oracle.source_notice_for(self.db, "DOC-SYNTH-2"), "Your own document")
 
