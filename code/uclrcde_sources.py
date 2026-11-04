@@ -817,3 +817,440 @@ def verify_quote_in_passage(quote: str, passage: str) -> dict:
                         "original_text": passage[original_start:original_end],
                     }
         search_from = match_at + 1
+
+
+
+# ---------------------------------------------------------------------------
+# Batch LS-C (page reader and federal law), appended. Canary: RECEIPT = SOURCES -> ledger
+# - LS-C01 lock_liteparse_pages (T17)
+# - LS-C02 fetch_and_lock_federal_act and preferred_copy (T18)
+# Earlier definitions above are unchanged; nothing here replaces them.
+# ---------------------------------------------------------------------------
+
+import math
+import xml.etree.ElementTree as ElementTree
+
+_DOCUMENT_PAGES_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS document_pages ("
+    "doc_id_prefix TEXT NOT NULL, page INTEGER NOT NULL, doc_id TEXT REFERENCES source_documents(doc_id), "
+    "width REAL, height REAL, item_count INTEGER NOT NULL, "
+    "PRIMARY KEY (doc_id_prefix, page))"
+)
+
+
+def _is_finite_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _parse_liteparse_pages(liteparse_json_text: Any) -> list[dict]:
+    """Validate a whole LiteParse JSON file before anything is stored."""
+    if not isinstance(liteparse_json_text, str):
+        raise ValueError("liteparse_json_text must be the JSON text LiteParse wrote")
+    try:
+        payload = json.loads(liteparse_json_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError("liteparse_json_text is not valid JSON") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("pages"), list) or not payload["pages"]:
+        raise ValueError("LiteParse JSON must hold a non-empty pages list")
+    pages = []
+    seen = set()
+    for position, page in enumerate(payload["pages"], 1):
+        if not isinstance(page, dict):
+            raise ValueError(f"page entry {position} is not an object")
+        number = page.get("page")
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise ValueError(f"page entry {position} needs a whole-number page of 1 or more")
+        if number in seen:
+            raise ValueError(f"page number {number} appears more than once")
+        seen.add(number)
+        text = page.get("text")
+        if not isinstance(text, str):
+            raise ValueError(f"page {number} text must be a string")
+        items = page.get("text_items")
+        if items is not None:
+            if not isinstance(items, list):
+                raise ValueError(f"page {number} text_items must be a list")
+            for item in items:
+                if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+                    raise ValueError(f"page {number} has a text item without string text")
+                if not all(_is_finite_number(item.get(key)) for key in ("x", "y", "width", "height")):
+                    raise ValueError(f"page {number} has a text item without numeric x, y, width and height")
+        width = page.get("width")
+        height = page.get("height")
+        pages.append(
+            {
+                "page": number,
+                "text": text,
+                "width": float(width) if _is_finite_number(width) else None,
+                "height": float(height) if _is_finite_number(height) else None,
+                "item_count": len(items) if items is not None else 0,
+            }
+        )
+    if all(not item["text"].strip() for item in pages):
+        raise ValueError("every page is empty; the file needs OCR before it can be locked")
+    return sorted(pages, key=lambda item: item["page"])
+
+
+# LS-C01: LITEPARSE_PAGE_READER (T17)
+def lock_liteparse_pages(db_path, case_id, doc_id_prefix, title, liteparse_json_text) -> dict:
+    """Lock each page of a LiteParse JSON file as its own sealed document.
+
+    UCLRCDE never imports or runs LiteParse; it only reads the JSON text that
+    `lit parse <file> --format json` wrote. The whole file is checked first,
+    and every target doc_id is checked before anything is locked, so a bad
+    file or a clash stores nothing. Pages with no text need OCR and are
+    listed in `pages_without_text` instead of being locked.
+    """
+    case_id = _required_text(case_id, "case_id")
+    doc_id_prefix = _required_text(doc_id_prefix, "doc_id_prefix")
+    title = _required_text(title, "title")
+    pages = _parse_liteparse_pages(liteparse_json_text)
+    planned = []
+    for page in pages:
+        has_text = bool(page["text"].strip())
+        planned.append(
+            {
+                **page,
+                "doc_id": doc_id_prefix + ":p" + str(page["page"]) if has_text else None,
+                "digest": hashlib.sha256(page["text"].encode("utf-8")).hexdigest() if has_text else None,
+            }
+        )
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        matter = core._require_matter(conn, case_id)["matter_id"]
+        with conn:
+            conn.execute(_DOCUMENT_PAGES_SCHEMA)
+        for item in planned:
+            if item["doc_id"] is not None:
+                existing = conn.execute(
+                    "SELECT case_id, sha256 FROM source_documents WHERE doc_id = ?", (item["doc_id"],)
+                ).fetchone()
+                if existing is not None and (existing[0] != matter or existing[1] != item["digest"]):
+                    raise ValueError(f"doc_id {item['doc_id']!r} is already locked with different text; nothing was stored")
+            row = conn.execute(
+                "SELECT doc_id, width, height, item_count FROM document_pages WHERE doc_id_prefix = ? AND page = ?",
+                (doc_id_prefix, item["page"]),
+            ).fetchone()
+            if row is not None and tuple(row) != (item["doc_id"], item["width"], item["height"], item["item_count"]):
+                raise ValueError(f"page {item['page']} of {doc_id_prefix!r} is already recorded differently; nothing was stored")
+    finally:
+        conn.close()
+    for item in planned:
+        if item["doc_id"] is not None:
+            core.ingest_and_lock_legal_source_document(
+                db_path, case_id, item["doc_id"], title + ", page " + str(item["page"]), item["text"], "CASE_DOCUMENT_PAGE"
+            )
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        with conn:
+            for item in planned:
+                conn.execute(
+                    "INSERT OR IGNORE INTO document_pages (doc_id_prefix, page, doc_id, width, height, item_count) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (doc_id_prefix, item["page"], item["doc_id"], item["width"], item["height"], item["item_count"]),
+                )
+    finally:
+        conn.close()
+    return {
+        "locked_pages": [{"page": item["page"], "doc_id": item["doc_id"]} for item in planned if item["doc_id"]],
+        "pages_without_text": [item["page"] for item in planned if item["doc_id"] is None],
+        "page_count": len(planned),
+    }
+
+
+# LS-C02: JUSTICE_LAWS_FETCHER, off by default (T18)
+JUSTICE_LAWS_XML_BASE = "https://raw.githubusercontent.com/justicecanada/laws-lois-xml/main"
+OPEN_GOVERNMENT_LICENCE_CANADA = "Open Government Licence – Canada"
+_LIMS_NS = "http://justice.gc.ca/lims"
+_FEDERAL_CHAPTER_RE = re.compile(r"[A-Z]{1,2}-[0-9]+(?:\.[0-9]+)?")
+_JUSTICE_LAWS_MAX_BYTES = 5_000_000
+_JUSTICE_LAWS_RATE_LOCK = threading.Lock()
+_JUSTICE_LAWS_RATE_STATE = {"day": None, "count": 0, "last_request": None}
+_OFFICIAL_LAW_PROVENANCE_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS official_law_provenance ("
+    "doc_id TEXT PRIMARY KEY REFERENCES source_documents(doc_id), chapter TEXT NOT NULL, "
+    "short_title TEXT NOT NULL, section_label TEXT NOT NULL, consolidated_to TEXT NOT NULL, "
+    "last_amended TEXT, source_url TEXT NOT NULL, fetched_from TEXT NOT NULL, "
+    "licence TEXT NOT NULL, fetched_at TEXT NOT NULL)"
+)
+
+
+def _lims(name: str) -> str:
+    return "{" + _LIMS_NS + "}" + name
+
+
+# Justice Canada's block-level tags; text in them is kept apart by a space.
+# Any other tag (for example a defined term inside a sentence) stays inline.
+_JUSTICE_BLOCK_TAGS = frozenset(
+    {
+        "Section", "Subsection", "Paragraph", "Subparagraph", "Clause", "Subclause", "Label", "Text",
+        "MarginalNote", "Definition", "ContinuedSectionSubsection", "ContinuedParagraph",
+        "ContinuedSubparagraph", "ContinuedClause", "HistoricalNote", "HistoricalNoteSubItem",
+        "Provision", "List", "Item", "Heading", "TitleText", "ShortTitle", "ConsolidatedNumber",
+    }
+)
+
+
+def _collapsed_text(element) -> str:
+    if element is None:
+        return ""
+    pieces = []
+
+    def walk(node):
+        block = node.tag in _JUSTICE_BLOCK_TAGS
+        if block:
+            pieces.append(" ")
+        if node.text:
+            pieces.append(node.text)
+        for child in node:
+            walk(child)
+            if child.tail:
+                pieces.append(child.tail)
+        if block:
+            pieces.append(" ")
+
+    walk(element)
+    return " ".join("".join(pieces).split())
+
+
+def _optional_iso_date(value: Any) -> str | None:
+    if value is None:
+        return None
+    return _parse_date(value, "date").isoformat()
+
+
+def _outer_sections(element) -> list:
+    found = []
+    for child in element:
+        if child.tag == "Section":
+            found.append(child)
+        else:
+            found.extend(_outer_sections(child))
+    return found
+
+
+def _section_text(section, label: str) -> str:
+    marginal = _collapsed_text(section.find("MarginalNote"))
+    rest = " ".join(
+        _collapsed_text(child) for child in section if child.tag not in {"MarginalNote", "Label"}
+    )
+    return " ".join(part for part in (marginal, label, " ".join(rest.split())) if part)
+
+
+def _parse_federal_act(body: bytes, chapter: str) -> dict | None:
+    """Return the Act's parts in Justice Canada's real XML shape, or None."""
+    try:
+        root = ElementTree.fromstring(body)
+    except ElementTree.ParseError:
+        return None
+    if root.tag != "Statute" or root.get("in-force") != "yes":
+        return None
+    try:
+        consolidated_to = _optional_iso_date(root.get(_lims("current-date")))
+    except ValueError:
+        return None
+    if consolidated_to is None:
+        return None
+    short_title = _collapsed_text(root.find("Identification/ShortTitle"))
+    number = _collapsed_text(root.find("Identification/Chapter/ConsolidatedNumber"))
+    statute_body = root.find("Body")
+    if not short_title or number != chapter or statute_body is None:
+        return None
+    sections = []
+    labels = set()
+    for section in _outer_sections(statute_body):
+        label = _collapsed_text(section.find("Label"))
+        if not label or label in labels:
+            return None
+        labels.add(label)
+        try:
+            in_force = _optional_iso_date(section.get(_lims("inforce-start-date")))
+            last_amended = _optional_iso_date(section.get(_lims("lastAmendedDate")))
+        except ValueError:
+            return None
+        sections.append(
+            {
+                "label": label,
+                "doc_id": "JL:" + chapter + "@" + consolidated_to + ":s" + label,
+                "title": short_title + ", s. " + label + " (" + chapter + ")",
+                "text": _section_text(section, label),
+                "in_force_from": in_force,
+                "last_amended": last_amended,
+            }
+        )
+    if not sections:
+        return None
+    return {"consolidated_to": consolidated_to, "short_title": short_title, "sections": sections}
+
+
+def _reserve_justice_laws_slot(settings: dict, clock: Callable, sleep: Callable) -> dict | None:
+    cap = settings.get("justice_laws_daily_cap", 50)
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+        return _base_result("REFUSED", "justice_laws_daily_cap must be a positive whole number.")
+    today = datetime.now(timezone.utc).date().isoformat()
+    with _JUSTICE_LAWS_RATE_LOCK:
+        if _JUSTICE_LAWS_RATE_STATE["day"] != today:
+            _JUSTICE_LAWS_RATE_STATE.update(day=today, count=0, last_request=None)
+        if _JUSTICE_LAWS_RATE_STATE["count"] >= cap:
+            return _base_result("DAILY_CAP_REACHED", "The configured Justice Laws daily request cap has been reached.")
+        now = float(clock())
+        previous = _JUSTICE_LAWS_RATE_STATE["last_request"]
+        if previous is not None and now - previous < 1.0:
+            sleep(1.0 - (now - previous))
+            now = max(float(clock()), previous + 1.0)
+        _JUSTICE_LAWS_RATE_STATE["count"] += 1
+        _JUSTICE_LAWS_RATE_STATE["last_request"] = now
+    return None
+
+
+def fetch_and_lock_federal_act(
+    db_path,
+    library_case_id,
+    chapter,
+    settings,
+    approved_by_person=False,
+    base_url=JUSTICE_LAWS_XML_BASE,
+    timeout=20,
+    clock=time.monotonic,
+    sleep=time.sleep,
+) -> dict:
+    """Fetch one consolidated federal Act from Justice Canada's XML and lock each section.
+
+    Off unless settings["justice_laws_enabled"] is True and a person approved
+    this call. Only the chapter code leaves the phone. Each section becomes
+    its own sealed document, with official in-force dates and a provenance
+    row; a newer consolidation gets new doc_ids, so older copies stay.
+    """
+    if not isinstance(chapter, str) or not _FEDERAL_CHAPTER_RE.fullmatch(chapter):
+        raise ValueError("chapter must be a federal chapter code such as D-3.4 or C-46")
+    origin, url_error = _allowed_base_url(base_url)
+    if url_error:
+        return _base_result("REFUSED", url_error, would_send=None)
+    fetched_from = origin + "/eng/acts/" + chapter + ".xml"
+    source_url = JUSTICE_LAWS_XML_BASE + "/eng/acts/" + chapter + ".xml"
+    would_send = {"method": "GET", "url": fetched_from}
+    if not isinstance(settings, dict) or settings.get("justice_laws_enabled") is not True:
+        return _base_result("DISABLED", "Justice Laws lookup is off by default.", would_send=would_send)
+    if approved_by_person is not True:
+        return _base_result("NEEDS_APPROVAL", "A person must approve each Justice Laws request.", would_send=would_send)
+    library_case_id = _required_text(library_case_id, "library_case_id")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        library_case_id = core._require_matter(conn, library_case_id)["matter_id"]
+    finally:
+        conn.close()
+    limited = _reserve_justice_laws_slot(settings, clock, sleep)
+    if limited is not None:
+        return {**limited, "would_send": would_send}
+    request = urllib.request.Request(fetched_from, headers={"Accept": "application/xml"}, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read(_JUSTICE_LAWS_MAX_BYTES + 1)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return _base_result("REFUSED", "Justice Laws request failed: " + type(exc).__name__, would_send=would_send)
+    if len(body) > _JUSTICE_LAWS_MAX_BYTES:
+        return _base_result("REFUSED", "The reply is larger than 5,000,000 bytes.", would_send=would_send)
+    lowered = body.lower()
+    if b"<!doctype" in lowered or b"<!entity" in lowered:
+        return _base_result("REFUSED", "The reply contains a DOCTYPE or ENTITY declaration.", would_send=would_send)
+    act = _parse_federal_act(body, chapter)
+    if act is None:
+        return _base_result("FORMAT_ERROR", "The reply is not a consolidated Act in Justice Canada's XML shape.", would_send=would_send)
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        existing = {}
+        for section in act["sections"]:
+            row = conn.execute("SELECT case_id, sha256 FROM source_documents WHERE doc_id = ?", (section["doc_id"],)).fetchone()
+            digest = hashlib.sha256(section["text"].encode("utf-8")).hexdigest()
+            if row is not None and (row[0] != library_case_id or row[1] != digest):
+                return _base_result(
+                    "REFUSED", f"{section['doc_id']} is already locked with different text.", would_send=would_send
+                )
+            existing[section["doc_id"]] = row is not None
+    finally:
+        conn.close()
+    summary = {
+        "chapter": chapter,
+        "short_title": act["short_title"],
+        "consolidated_to": act["consolidated_to"],
+        "doc_ids": [section["doc_id"] for section in act["sections"]],
+        "source_url": source_url,
+        "fetched_from": fetched_from,
+        "licence": OPEN_GOVERNMENT_LICENCE_CANADA,
+        "would_send": would_send,
+    }
+    if all(existing.values()):
+        return {"status": "ALREADY_LOCKED", "reason": "Every section of this consolidation is already locked.", **summary}
+    _ensure_tables(db_path)
+    fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for section in act["sections"]:
+        if existing[section["doc_id"]]:
+            continue
+        core.ingest_and_lock_legal_source_document(
+            db_path, library_case_id, section["doc_id"], section["title"], section["text"], "CONSOLIDATED_FEDERAL_LAW"
+        )
+        conn = core.open_uclrcde_db(db_path)
+        try:
+            with conn:
+                conn.execute(_OFFICIAL_LAW_PROVENANCE_SCHEMA)
+                conn.execute(
+                    "INSERT OR IGNORE INTO official_law_provenance (doc_id, chapter, short_title, section_label, consolidated_to, "
+                    "last_amended, source_url, fetched_from, licence, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        section["doc_id"], chapter, act["short_title"], section["label"], act["consolidated_to"],
+                        section["last_amended"], source_url, fetched_from, OPEN_GOVERNMENT_LICENCE_CANADA, fetched_at,
+                    ),
+                )
+        finally:
+            conn.close()
+        if section["in_force_from"] is not None:
+            record_law_section_dates(
+                db_path, section["doc_id"], section["label"], section["in_force_from"], None, source_url, "JUSTICE-CANADA-XML"
+            )
+    return {
+        "status": "LOCKED",
+        "reason": "Sections locked from Justice Canada's consolidated XML.",
+        **summary,
+        "sections": [
+            {
+                "label": section["label"],
+                "doc_id": section["doc_id"],
+                "in_force_from": section["in_force_from"],
+                "last_amended": section["last_amended"],
+            }
+            for section in act["sections"]
+        ],
+    }
+
+
+def _table_present(conn, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
+
+
+def preferred_copy(db_path, doc_ids) -> str:
+    """Pick the official copy first, then an A2AJ-provenance copy, then any other locked document."""
+    if isinstance(doc_ids, (str, bytes)) or not isinstance(doc_ids, (list, tuple)) or not doc_ids:
+        raise ValueError("doc_ids must be a non-empty list of locked doc_ids")
+    wanted = [_required_text(item, "doc_id") for item in doc_ids]
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        for doc_id in wanted:
+            core._verified_document(conn, doc_id)
+        for table in ("official_law_provenance", "source_provenance"):
+            if not _table_present(conn, table):
+                continue
+            for doc_id in wanted:
+                if conn.execute(f"SELECT 1 FROM {table} WHERE doc_id = ?", (doc_id,)).fetchone() is not None:
+                    return doc_id
+    finally:
+        conn.close()
+    return wanted[0]
+
+
+__all__ += [
+    "lock_liteparse_pages",
+    "JUSTICE_LAWS_XML_BASE",
+    "OPEN_GOVERNMENT_LICENCE_CANADA",
+    "fetch_and_lock_federal_act",
+    "preferred_copy",
+]
