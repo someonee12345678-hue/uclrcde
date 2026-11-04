@@ -656,3 +656,34 @@ __all__ = [
     "source_notice_for", "build_prompt_package", "check_answer", "save_verified_note",
     "list_verified_notes", "ask_twice_order_swapped", "is_prediction_request",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Batch LS-C02 notice rule, appended. Canary: RECEIPT = SOURCES -> ledger
+# Python uses this later definition; LS-B03's version is kept unchanged above
+# and is still used for every document without an official federal copy.
+# ---------------------------------------------------------------------------
+
+_source_notice_for_lsb = source_notice_for
+
+
+def source_notice_for(db_path, doc_id: str) -> str:
+    """Return the Justice Canada notice for an official federal section, else LS-B03's notice."""
+    doc_id = _required_text(doc_id, "doc_id")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        core._verified_document(conn, doc_id)
+        row = None
+        if _table_exists(conn, "official_law_provenance"):
+            row = conn.execute(
+                "SELECT consolidated_to FROM official_law_provenance WHERE doc_id = ?", (doc_id,)
+            ).fetchone()
+    finally:
+        conn.close()
+    if row is not None:
+        return (
+            "Consolidated federal law published by Justice Canada, current to "
+            + row[0]
+            + ". Contains information licensed under the Open Government Licence – Canada."
+        )
+    return _source_notice_for_lsb(db_path, doc_id)
