@@ -58,7 +58,7 @@ KNOWN_COURT_CODES = frozenset(
 )
 _CITATION_RE = re.compile(
     r"(?<![A-Za-z0-9])(?P<year>\d{4})(?P<gap1>\s+)(?P<court>[A-Za-z]{1,10})"
-    r"(?P<gap2>\s+)(?P<number>\d+)(?!\d)",
+    r"(?P<gap2>\s+)(?P<number>\d{1,20})(?!\d)",
     re.IGNORECASE,
 )
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -169,6 +169,7 @@ def load_guide_page(folder) -> dict:
         raise ValueError("SKILL.md frontmatter is not closed") from exc
     top = {}
     metadata = {}
+    metadata_seen = False
     in_metadata = False
     for line_number, line in enumerate(lines[1:close], 2):
         if not line.strip():
@@ -187,9 +188,12 @@ def load_guide_page(folder) -> dict:
         key, value = match.groups()
         value = value or ""
         if key == "metadata":
+            if metadata_seen:
+                raise ValueError("SKILL.md may contain only one metadata block")
             if value.strip():
                 raise ValueError("metadata must be a nested block")
             in_metadata = True
+            metadata_seen = True
             continue
         in_metadata = False
         value = value.strip()
@@ -468,10 +472,12 @@ def check_answer(db_path, package: dict, reply_text: str, event_date: str | None
             failed.append("CHECK_5_CITATIONS")
         else:
             for text_to_check in (says, exact_words if isinstance(exact_words, str) else ""):
-                if any(
-                    citation["status"] != "FOUND_LOCKED"
-                    for citation in check_citations_in_library(db_path, text_to_check)
-                ):
+                try:
+                    citation_rows = check_citations_in_library(db_path, text_to_check)
+                except ValueError:
+                    failed.append("CHECK_5_CITATIONS")
+                    break
+                if any(citation["status"] != "FOUND_LOCKED" for citation in citation_rows):
                     failed.append("CHECK_5_CITATIONS")
                     break
         failed = list(dict.fromkeys(failed))
