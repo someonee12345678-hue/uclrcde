@@ -464,3 +464,360 @@ def enforce_ai_request_char_limit(db_path, matter_id, evidence_items, max_chars,
         "status": "OK", "log_id": cursor.lastrowid, "matter_id": matter, "items": evidence_items,
         "item_count": item_count, "char_count": char_count, "max_chars": max_chars, "max_items": max_items,
     }
+
+
+# ---------------------------------------------------------------------------
+# Batch LS-G: case links for long cases and the BC licence statement check
+# ---------------------------------------------------------------------------
+
+import csv  # noqa: E402
+import io  # noqa: E402
+
+import uclrcde_cards as cards  # noqa: E402
+import uclrcde_oracle as oracle  # noqa: E402
+
+CASE_LINK_WORDS = (
+    "responds to", "proves service of", "supports", "must come before",
+    "asks for", "results in", "amends",
+)
+CASE_LINK_ACTIONS = ("add", "edit", "confirm", "retire")
+_LINKS_CSV_HEADER = ["from", "link", "to", "rule", "exact_words", "checked_by", "checked_on"]
+
+_CASE_LINK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS case_link_history (
+    row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    link_id TEXT NOT NULL,
+    matter_id TEXT NOT NULL,
+    from_card_id TEXT NOT NULL,
+    link_word TEXT NOT NULL,
+    to_card_id TEXT NOT NULL,
+    pinpoint TEXT NOT NULL,
+    status TEXT NOT NULL,
+    source_note TEXT NOT NULL,
+    replaces_row_id INTEGER,
+    action TEXT NOT NULL,
+    initials TEXT NOT NULL,
+    action_date TEXT NOT NULL,
+    note TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS document_card_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_id TEXT NOT NULL,
+    version_status TEXT NOT NULL,
+    replaced_by TEXT NOT NULL,
+    initials TEXT NOT NULL,
+    action_date TEXT NOT NULL
+);
+"""
+_CASE_LINK_COLUMNS = (
+    "row_id", "link_id", "matter_id", "from_card_id", "link_word", "to_card_id", "pinpoint",
+    "status", "source_note", "replaces_row_id", "action", "initials", "action_date", "note",
+)
+
+
+def _open_links(db_path) -> sqlite3.Connection:
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        conn.executescript(cards._CARD_SCHEMA)
+        conn.executescript(_CASE_LINK_SCHEMA)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def _iso(value, code: str, field: str) -> str:
+    try:
+        core._parse_iso_date(value, field)
+    except ValueError as exc:
+        raise _refuse(code, str(exc)) from exc
+    return value
+
+
+def _link_rows(conn: sqlite3.Connection, where: str = "", params: tuple = ()) -> list[dict]:
+    rows = conn.execute(
+        "SELECT " + ", ".join(_CASE_LINK_COLUMNS) + " FROM case_link_history " + where + " ORDER BY row_id", params
+    ).fetchall()
+    return [dict(zip(_CASE_LINK_COLUMNS, r)) for r in rows]
+
+
+def _active_links(conn: sqlite3.Connection, matter_id: str) -> list[dict]:
+    latest: dict[str, dict] = {}
+    for row in _link_rows(conn, "WHERE matter_id = ?", (matter_id,)):
+        latest[row["link_id"]] = row
+    return list(latest.values())
+
+
+def _next_link_id(conn: sqlite3.Connection) -> str:
+    return "CLINK-%d" % conn.execute("SELECT COALESCE(MAX(row_id), 0) + 1 FROM case_link_history").fetchone()[0]
+
+
+def _insert_link(conn: sqlite3.Connection, row: dict) -> int:
+    values = [row[c] for c in _CASE_LINK_COLUMNS[1:]]
+    cursor = conn.execute(
+        "INSERT INTO case_link_history (" + ", ".join(_CASE_LINK_COLUMNS[1:]) + ") VALUES ("
+        + ", ".join("?" for _ in values) + ")", values,
+    )
+    return cursor.lastrowid
+
+
+def _card_in_matter(conn: sqlite3.Connection, matter_id: str, card_id) -> dict:
+    card = cards._stored_card(conn, card_id)
+    if card is None:
+        raise _refuse("CARD_NOT_FOUND", f"no document card has the card_id {card_id!r}")
+    if card["matter_id"] != matter_id:
+        raise _refuse("MATTER_MISMATCH", f"card {card_id!r} belongs to a different matter")
+    return card
+
+
+# LS-G01: LOAD_REVIEWED_LINK_TABLE_CSV
+def load_reviewed_link_table_csv(csv_text) -> dict:
+    """Read a person-reviewed links.csv; refuse the whole file on the first bad row."""
+    if not isinstance(csv_text, str) or not csv_text.strip():
+        raise _refuse("INVALID_CSV_HEADER", "csv_text must be non-empty text")
+    reader = csv.reader(io.StringIO(csv_text))
+    try:
+        header = next(reader)
+    except (StopIteration, csv.Error) as exc:
+        raise _refuse("INVALID_CSV_HEADER", "the file has no header row") from exc
+    if header and header[0].startswith("﻿"):
+        header[0] = header[0][1:]
+    if header != _LINKS_CSV_HEADER:
+        raise _refuse("INVALID_CSV_HEADER", "the header must be exactly " + ",".join(_LINKS_CSV_HEADER))
+    reviewed: list[dict] = []
+    pending: list[dict] = []
+    try:
+        for fields in reader:
+            if not fields:
+                continue
+            number = reader.line_num
+            if len(fields) != 7:
+                raise _refuse("INVALID_COLUMN_COUNT", f"row {number} has {len(fields)} columns; it needs 7")
+            row = dict(zip(_LINKS_CSV_HEADER, (f.strip() for f in fields)))
+            if row["link"] not in CASE_LINK_WORDS:
+                raise _refuse("INVALID_LINK_WORD", f"row {number} uses a link word that is not on the list")
+            if row["checked_on"]:
+                _iso(row["checked_on"], "INVALID_DATE", "checked_on")
+            row["row_number"] = number
+            if row["checked_by"] and row["checked_on"]:
+                reviewed.append(row)
+            else:
+                row["review_status"] = "not reviewed yet"
+                pending.append(row)
+    except ValueError as exc:
+        text = str(exc)
+        if text.startswith("INVALID_DATE"):
+            raise _refuse("INVALID_DATE", f"row {number} has a checked_on that is not YYYY-MM-DD") from exc
+        raise
+    except csv.Error as exc:
+        raise _refuse("INVALID_COLUMN_COUNT", f"the file could not be read as CSV: {exc}") from exc
+    return {"status": "LOADED", "reviewed_rows": reviewed, "not_reviewed_yet": pending}
+
+
+# LS-G02: SUGGEST_PROCEDURAL_DOCUMENT_LINKS
+def suggest_procedural_document_links(db_path, matter_id, new_card_id, reviewed_rows) -> dict:
+    """Suggest UNVERIFIED links from a new card to other cards, using reviewed table rows only."""
+    conn = _open_links(db_path)
+    try:
+        matter = _matter(conn, matter_id)
+        new_card = _card_in_matter(conn, matter, new_card_id)
+        if not isinstance(reviewed_rows, (list, tuple)) or not all(isinstance(r, dict) for r in reviewed_rows):
+            raise _refuse("UNREVIEWED_RULE_ROW", "reviewed_rows must be a list of rows")
+        for index, row in enumerate(reviewed_rows, 1):
+            if not _is_text(row.get("checked_by")) or not _is_text(row.get("checked_on")):
+                raise _refuse("UNREVIEWED_RULE_ROW", f"row {row.get('row_number', index)} has not been reviewed by a person")
+        suggestions: list[dict] = []
+        with conn:
+            for index, row in enumerate(reviewed_rows, 1):
+                if row.get("from") != new_card["doc_type"] or row.get("link") not in CASE_LINK_WORDS:
+                    continue
+                number = row.get("row_number", index)
+                candidates = conn.execute(
+                    "SELECT card_id FROM document_cards WHERE matter_id = ? AND doc_type = ? AND card_id != ? "
+                    "ORDER BY date_received DESC, card_id DESC", (matter, row.get("to"), new_card_id),
+                ).fetchall()
+                for (card_id,) in candidates:
+                    exists = conn.execute(
+                        "SELECT 1 FROM case_link_history WHERE matter_id = ? AND from_card_id = ? AND link_word = ? "
+                        "AND to_card_id = ?", (matter, new_card_id, row["link"], card_id),
+                    ).fetchone()
+                    if exists:
+                        continue
+                    entry = {
+                        "link_id": _next_link_id(conn), "matter_id": matter, "from_card_id": new_card_id,
+                        "link_word": row["link"], "to_card_id": card_id, "pinpoint": "", "status": "UNVERIFIED",
+                        "source_note": f"link table row {number}, reviewed by {row['checked_by'].strip()}",
+                        "replaces_row_id": None, "action": "suggest", "initials": row["checked_by"].strip(),
+                        "action_date": core._now()[:10], "note": "",
+                    }
+                    entry["row_id"] = _insert_link(conn, entry)
+                    suggestions.append(entry)
+        return {"status": "SUGGESTED", "matter_id": matter, "new_card_id": new_card_id, "suggestions": suggestions}
+    finally:
+        conn.close()
+
+
+# LS-G03: HANDLE_AMENDED_DOCUMENT_LINKS
+def handle_amended_document_links(db_path, matter_id, new_card_id, prior_card_id, reviewer_initials, confirmed_on) -> dict:
+    """Record that a new card amends an older one and offer the older card's confirmed links again."""
+    conn = _open_links(db_path)
+    try:
+        matter = _matter(conn, matter_id)
+        _card_in_matter(conn, matter, new_card_id)
+        _card_in_matter(conn, matter, prior_card_id)
+        if not _is_text(reviewer_initials):
+            raise _refuse("MISSING_INITIALS", "reviewer_initials must be non-empty")
+        _iso(confirmed_on, "INVALID_ISO_DATE", "confirmed_on")
+        initials = reviewer_initials.strip()
+        copied: list[dict] = []
+        with conn:
+            active = _active_links(conn, matter)
+            has_amends = any(
+                r["link_word"] == "amends" and r["from_card_id"] == new_card_id and r["to_card_id"] == prior_card_id
+                and r["status"] == "CONFIRMED" for r in active
+            )
+            if not has_amends:
+                _insert_link(conn, {
+                    "link_id": _next_link_id(conn), "matter_id": matter, "from_card_id": new_card_id,
+                    "link_word": "amends", "to_card_id": prior_card_id, "pinpoint": "", "status": "CONFIRMED",
+                    "source_note": "amended document confirmed by a person", "replaces_row_id": None,
+                    "action": "confirm", "initials": initials, "action_date": confirmed_on, "note": "",
+                })
+            if conn.execute(
+                "SELECT 1 FROM document_card_versions WHERE card_id = ? AND version_status = 'replaced' AND replaced_by = ?",
+                (prior_card_id, new_card_id),
+            ).fetchone() is None:
+                conn.execute(
+                    "INSERT INTO document_card_versions (card_id, version_status, replaced_by, initials, action_date) "
+                    "VALUES (?, 'replaced', ?, ?, ?)", (prior_card_id, new_card_id, initials, confirmed_on),
+                )
+            for link in _active_links(conn, matter):
+                if link["status"] != "CONFIRMED" or prior_card_id not in (link["from_card_id"], link["to_card_id"]):
+                    continue
+                if new_card_id in (link["from_card_id"], link["to_card_id"]):
+                    continue
+                source = new_card_id if link["from_card_id"] == prior_card_id else link["from_card_id"]
+                target = link["to_card_id"] if link["from_card_id"] == prior_card_id else new_card_id
+                if conn.execute(
+                    "SELECT 1 FROM case_link_history WHERE matter_id = ? AND from_card_id = ? AND link_word = ? "
+                    "AND to_card_id = ?", (matter, source, link["link_word"], target),
+                ).fetchone():
+                    continue
+                entry = {
+                    "link_id": _next_link_id(conn), "matter_id": matter, "from_card_id": source,
+                    "link_word": link["link_word"], "to_card_id": target, "pinpoint": link["pinpoint"],
+                    "status": "UNVERIFIED", "source_note": f"copied from {link['link_id']} because {new_card_id} amends {prior_card_id}",
+                    "replaces_row_id": None, "action": "suggest", "initials": initials,
+                    "action_date": confirmed_on, "note": "",
+                }
+                entry["row_id"] = _insert_link(conn, entry)
+                copied.append(entry)
+        return {
+            "status": "AMENDED", "matter_id": matter, "new_card_id": new_card_id,
+            "prior_card_id": prior_card_id, "prior_version_status": "replaced", "suggested_links": copied,
+        }
+    finally:
+        conn.close()
+
+
+# LS-G04: EDIT_CASE_LINK_APPEND_ONLY
+def edit_case_link_append_only(db_path, edit_dict) -> dict:
+    """Add, edit, confirm or retire a case link by appending a new history row."""
+    if not isinstance(edit_dict, dict):
+        raise _refuse("INVALID_ACTION", "edit_dict must be a dictionary")
+    action = edit_dict.get("action")
+    if action not in CASE_LINK_ACTIONS:
+        raise _refuse("INVALID_ACTION", "action must be add, edit, confirm or retire")
+    word = edit_dict.get("link_word")
+    if (word is not None or action in ("add", "edit")) and word not in CASE_LINK_WORDS:
+        raise _refuse("INVALID_LINK_WORD", "link_word is not on the list of allowed words")
+    initials, action_date = edit_dict.get("initials"), edit_dict.get("action_date")
+    if not _is_text(initials):
+        raise _refuse("INVALID_AUDIT_METADATA", "initials must be non-empty")
+    _iso(action_date, "INVALID_AUDIT_METADATA", "action_date")
+    conn = _open_links(db_path)
+    try:
+        matter = _matter(conn, edit_dict.get("matter_id"))
+        with conn:
+            if action == "add":
+                _card_in_matter(conn, matter, edit_dict.get("from_card_id"))
+                _card_in_matter(conn, matter, edit_dict.get("to_card_id"))
+                entry = {
+                    "link_id": _next_link_id(conn), "matter_id": matter, "from_card_id": edit_dict["from_card_id"],
+                    "link_word": word, "to_card_id": edit_dict["to_card_id"],
+                    "pinpoint": str(edit_dict.get("pinpoint") or ""), "status": "UNVERIFIED",
+                    "source_note": str(edit_dict.get("source_note") or ""), "replaces_row_id": None,
+                    "action": "add", "initials": initials.strip(), "action_date": action_date,
+                    "note": str(edit_dict.get("note") or ""),
+                }
+            else:
+                prior_id = edit_dict.get("replaces_row_id")
+                prior = None
+                if isinstance(prior_id, int) and not isinstance(prior_id, bool):
+                    found = _link_rows(conn, "WHERE row_id = ? AND matter_id = ?", (prior_id, matter))
+                    prior = found[0] if found else None
+                if prior is None:
+                    raise _refuse("PRIOR_ROW_NOT_FOUND", "replaces_row_id does not name an existing row of this matter")
+                status = {"edit": "UNVERIFIED", "confirm": "CONFIRMED", "retire": "RETIRED"}[action]
+                if action == "confirm":
+                    for card_id in (prior["from_card_id"], prior["to_card_id"]):
+                        last = conn.execute(
+                            "SELECT status FROM custody_checks WHERE card_id = ? ORDER BY id DESC LIMIT 1", (card_id,)
+                        ).fetchone()
+                        if last is not None and last[0] == "CUSTODY_MISMATCH":
+                            status = "CHECK_AGAIN"
+                entry = dict(prior)
+                entry.update({
+                    "link_word": word or prior["link_word"], "status": status, "replaces_row_id": prior["row_id"],
+                    "action": action, "initials": initials.strip(), "action_date": action_date,
+                    "note": str(edit_dict.get("note") or ""),
+                })
+                if action == "edit":
+                    entry["pinpoint"] = str(edit_dict.get("pinpoint", prior["pinpoint"]) or "")
+                    entry["source_note"] = str(edit_dict.get("source_note", prior["source_note"]) or "")
+            entry["row_id"] = _insert_link(conn, entry)
+        return {
+            "status": "RECORDED", "row_id": entry["row_id"], "link_id": entry["link_id"], "link_status": entry["status"],
+            "active": _active_links(conn, matter), "history": _link_rows(conn, "WHERE link_id = ?", (entry["link_id"],)),
+        }
+    finally:
+        conn.close()
+
+
+# LS-G05: CHECK_KPL_STATEMENT
+def check_kpl_statement(candidate_text) -> dict:
+    """Say whether a pasted BC licence statement is word for word right, and if not, how it differs.
+
+    This only reports. It never accepts a different text in place of the stored one.
+    """
+    if not isinstance(candidate_text, str) or not candidate_text.strip():
+        raise _refuse("INVALID_TEXT_INPUT", "candidate_text must be non-empty text")
+    try:
+        digest = hashlib.sha256(candidate_text.encode("utf-8")).hexdigest()
+    except UnicodeEncodeError as exc:
+        raise _refuse("INVALID_TEXT_INPUT", "candidate_text cannot be written as UTF-8 text") from exc
+    if candidate_text == oracle.BC_KPL_STATEMENT:
+        return {"status": "VERBATIM_OK", "sha256": digest, "expected_sha256": oracle.BC_KPL_STATEMENT_SHA256, "differences": []}
+    found: set[str] = set()
+    text = candidate_text
+    if "’" in text:
+        found.add("CURLY_APOSTROPHE")
+        text = text.replace("’", "'")
+    fixed = re.sub(r"(Licence)\s*[-‐‑‒—]\s*(British)", "\\1 – \\2", text)
+    if fixed != text:
+        found.add("HYPHEN_NOT_EN_DASH")
+        text = fixed
+    fixed = " ".join(text.split())
+    if fixed != text:
+        found.add("EXTRA_WHITESPACE")
+        text = fixed
+    fixed = text.replace("https://www.bclaws.gov.bc.ca and", "http://www.bclaws.gov.bc.ca and")
+    if fixed != text:
+        found.add("HTTPS_FIRST_ADDRESS")
+        text = fixed
+    if text != oracle.BC_KPL_STATEMENT:
+        found.add("OTHER_WORDING")
+    return {
+        "status": "NOT_VERBATIM", "sha256": digest, "expected_sha256": oracle.BC_KPL_STATEMENT_SHA256,
+        "differences": sorted(found),
+    }
