@@ -422,3 +422,290 @@ def parse_unit_packet(packet_text: str) -> dict:
         "units": units,
         "problems": problems,
     }
+
+
+# ---------------------------------------------------------------------------
+# Batch O2: point-in-time picker. Canary: ORACLE = IN_FORCE -> calendar
+# In-force periods already live in law_section_dates (uclrcde_sources); this
+# batch adds only the rule_versions table, which ties each version of a rule
+# to its locked document and to the date that matters for the rule.
+# ---------------------------------------------------------------------------
+
+from datetime import date, datetime, timezone
+
+import uclrcde_sources as sources
+
+DATE_BASES: tuple = ("TIME_OF_NEED", "TIME_OF_APPLICATION")
+
+_RULE_VERSION_COLUMNS = ("rule_id", "doc_id", "section_ref", "version_label", "date_basis", "entered_by", "entered_at")
+_MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
+_ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_WRITTEN_DATE = re.compile(
+    rf"\b(?:(?:{_MONTHS})\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTHS})\s+\d{{4}})\b"
+)
+_COUNT_WORDS = re.compile(r"\b\d+\s+(day|days|week|weeks|month|months)\b", re.IGNORECASE)
+_LINK_WORDS = re.compile(r"\b(after|before|from|within|by)\b", re.IGNORECASE)
+
+
+def _ensure_rule_versions(conn: sqlite3.Connection) -> None:
+    """Create the add-only rule_versions table when it is not there yet.
+
+    Inputs: conn, an open UCLRCDE database connection.
+    Outputs: None.
+    Errors: sqlite3 errors pass through.
+    """
+    with conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS rule_versions ("
+            "rule_id TEXT NOT NULL, doc_id TEXT NOT NULL, section_ref TEXT NOT NULL, "
+            "version_label TEXT NOT NULL, date_basis TEXT NOT NULL, entered_by TEXT NOT NULL, "
+            "entered_at TEXT NOT NULL, UNIQUE (rule_id, version_label))"
+        )
+
+
+def _versions_of_rule(db_path: str, rule_id: str) -> list:
+    """Read every registered version of a rule, in the order they were added.
+
+    Inputs: db_path, rule_id.
+    Outputs: list of dicts with the rule_versions columns; empty when none.
+    Errors: none; a missing table counts as no rows.
+    """
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        try:
+            rows = conn.execute(
+                "SELECT rule_id, doc_id, section_ref, version_label, date_basis, entered_by, entered_at "
+                "FROM rule_versions WHERE rule_id = ? ORDER BY rowid",
+                (rule_id,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+    finally:
+        conn.close()
+    return [dict(zip(_RULE_VERSION_COLUMNS, row)) for row in rows]
+
+
+# INST-O2-01: REGISTER_A_RULE_VERSION
+def register_rule_version(
+    db_path: str,
+    rule_id: str,
+    doc_id: str,
+    section_ref: str,
+    version_label: str,
+    date_basis: str,
+    entered_by: str,
+) -> dict:
+    """Tie one version of a rule to its locked document and its in-force dates.
+
+    Inputs: db_path; rule_id; doc_id of the locked document holding only this
+        version's text; section_ref; version_label; date_basis TIME_OF_NEED or
+        TIME_OF_APPLICATION (a person enters it from the rule); entered_by.
+    Outputs: the new rule_versions row as a dict, with entered_at in UTC.
+    Errors: O2_BAD_FIELD (blank text), O2_BAD_BASIS, O2_DATES_NOT_RECORDED (no
+        law_section_dates row for that document and section), O2_DUPLICATE
+        (same rule and version label), O2_BASIS_MISMATCH (another version of
+        the rule has a different basis).
+    """
+    fields = {
+        "rule_id": rule_id, "doc_id": doc_id, "section_ref": section_ref,
+        "version_label": version_label, "entered_by": entered_by,
+    }
+    for name, value in fields.items():
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"O2_BAD_FIELD: {name} must be non-blank text")
+    if date_basis not in DATE_BASES:
+        raise ValueError("O2_BAD_BASIS: date_basis must be TIME_OF_NEED or TIME_OF_APPLICATION")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        try:
+            dated = conn.execute(
+                "SELECT COUNT(*) FROM law_section_dates WHERE doc_id = ? AND section_ref = ?",
+                (doc_id, section_ref),
+            ).fetchone()[0]
+        except sqlite3.OperationalError:
+            dated = 0
+        if not dated:
+            raise ValueError("O2_DATES_NOT_RECORDED: record the in-force dates for this document and section first")
+        _ensure_rule_versions(conn)
+        for existing in _versions_of_rule(db_path, rule_id):
+            if existing["version_label"] == version_label:
+                raise ValueError("O2_DUPLICATE: this rule already has a version with that label")
+        for existing in _versions_of_rule(db_path, rule_id):
+            if existing["date_basis"] != date_basis:
+                raise ValueError("O2_BASIS_MISMATCH: another version of this rule uses a different date basis")
+        row = {**fields, "date_basis": date_basis, "entered_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        with conn:
+            conn.execute(
+                "INSERT INTO rule_versions (rule_id, doc_id, section_ref, version_label, date_basis, entered_by, entered_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                tuple(row[column] for column in _RULE_VERSION_COLUMNS),
+            )
+    finally:
+        conn.close()
+    return {column: row[column] for column in _RULE_VERSION_COLUMNS}
+
+
+def _real_iso_date(value: object) -> bool:
+    """Say whether a value is a real calendar date written YYYY-MM-DD.
+
+    Inputs: value, anything.
+    Outputs: True for a real date in that exact form.
+    Errors: none.
+    """
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+# INST-O2-02: PICK_THE_DATE_THAT_MATTERS
+def pick_key_date(date_basis: str, need_date: str | None, application_date: str | None) -> str:
+    """Pick the date that matters for a rule. No date arithmetic is done.
+
+    Inputs: date_basis TIME_OF_NEED or TIME_OF_APPLICATION; need_date and
+        application_date, each None or a real YYYY-MM-DD date.
+    Outputs: need_date for TIME_OF_NEED, application_date for TIME_OF_APPLICATION.
+    Errors: O2_BAD_BASIS, O2_BAD_DATE (either date given but not a real ISO
+        date), O2_DATE_MISSING (the date the basis needs is None).
+    """
+    if date_basis not in DATE_BASES:
+        raise ValueError("O2_BAD_BASIS: date_basis must be TIME_OF_NEED or TIME_OF_APPLICATION")
+    for name, value in (("need_date", need_date), ("application_date", application_date)):
+        if value is not None and not _real_iso_date(value):
+            raise ValueError(f"O2_BAD_DATE: {name} must be a real date written YYYY-MM-DD")
+    chosen = need_date if date_basis == "TIME_OF_NEED" else application_date
+    if chosen is None:
+        raise ValueError("O2_DATE_MISSING: the date this rule needs was not given")
+    return chosen
+
+
+# INST-O2-03: PICK_THE_VERSION_IN_FORCE
+def pick_rule_version(db_path: str, rule_id: str, need_date: str | None, application_date: str | None) -> dict:
+    """Pick the one version of a rule that was in force on the date that matters.
+
+    Inputs: db_path; rule_id with registered versions; need_date and
+        application_date as in pick_key_date.
+    Outputs: status PICKED with rule_id, doc_id, section_ref, version_label,
+        date_basis, key_date, in_force_from, in_force_to, source_url and
+        versions; or NO_VERSION_IN_FORCE, NOT_CHECKED or AMBIGUOUS with
+        rule_id, date_basis, key_date and versions. "versions" lists every
+        version's own status.
+    Errors: O2_UNKNOWN_RULE, and the pick_key_date refusals.
+    """
+    versions = _versions_of_rule(db_path, rule_id) if isinstance(rule_id, str) else []
+    if not versions:
+        raise ValueError("O2_UNKNOWN_RULE: no version of this rule is registered")
+    date_basis = versions[0]["date_basis"]
+    key_date = pick_key_date(date_basis, need_date, application_date)
+    statuses: list = []
+    for version in versions:
+        found = sources.check_section_in_force_on(db_path, version["doc_id"], version["section_ref"], key_date)
+        statuses.append({
+            "version_label": version["version_label"],
+            "doc_id": version["doc_id"],
+            "section_ref": version["section_ref"],
+            "status": found["status"],
+        })
+    in_force = [n for n, item in enumerate(statuses) if item["status"] == "IN_FORCE"]
+    result: dict = {"rule_id": rule_id, "date_basis": date_basis, "key_date": key_date, "versions": statuses}
+    if len(in_force) > 1:
+        return {"status": "AMBIGUOUS", **result}
+    if not in_force:
+        unchecked = any(item["status"] == "DATE_NOT_CHECKED" for item in statuses)
+        return {"status": "NOT_CHECKED" if unchecked else "NO_VERSION_IN_FORCE", **result}
+    chosen = versions[in_force[0]]
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        periods = conn.execute(
+            "SELECT in_force_from, in_force_to, source_url FROM law_section_dates "
+            "WHERE doc_id = ? AND section_ref = ? ORDER BY in_force_from",
+            (chosen["doc_id"], chosen["section_ref"]),
+        ).fetchall()
+    finally:
+        conn.close()
+    period = next(p for p in periods if p[0] <= key_date and (p[1] is None or key_date <= p[1]))
+    return {
+        "status": "PICKED",
+        "rule_id": rule_id,
+        "doc_id": chosen["doc_id"],
+        "section_ref": chosen["section_ref"],
+        "version_label": chosen["version_label"],
+        "date_basis": date_basis,
+        "key_date": key_date,
+        "in_force_from": period[0],
+        "in_force_to": period[1],
+        "source_url": period[2],
+        "versions": statuses,
+    }
+
+
+# INST-O2-04: LAW_UNITS_FOR_THE_DATE
+def law_units_for_date(db_path: str, rules: list, need_date: str | None, application_date: str | None) -> dict:
+    """Make LAW units from the version of each rule that was in force.
+
+    Inputs: db_path; rules, a non-empty list of {"rule_id", "tier", "weight"};
+        need_date and application_date as in pick_key_date.
+    Outputs: {"units": LAW units whose in_force reads "<from> to <to or open>
+        (key date <date>, <basis>)", "receipts": the PICKED results,
+        "not_in_packet": [{"rule_id", "status", "versions"}]}. A rule that is
+        not picked is listed, never dropped silently.
+    Errors: O2_BAD_RULES, and the make_unit and pick_rule_version refusals.
+    """
+    if not isinstance(rules, (list, tuple)) or not rules:
+        raise ValueError("O2_BAD_RULES: rules must be a non-empty list")
+    for item in rules:
+        if not isinstance(item, dict) or any(key not in item for key in ("rule_id", "tier", "weight")):
+            raise ValueError("O2_BAD_RULES: each rule needs rule_id, tier and weight")
+    units: list = []
+    receipts: list = []
+    not_in_packet: list = []
+    for item in rules:
+        picked = pick_rule_version(db_path, item["rule_id"], need_date, application_date)
+        if picked["status"] != "PICKED":
+            not_in_packet.append({"rule_id": item["rule_id"], "status": picked["status"], "versions": picked["versions"]})
+            continue
+        conn = core.open_uclrcde_db(db_path)
+        try:
+            doc = core._verified_document(conn, picked["doc_id"])
+        finally:
+            conn.close()
+        end = picked["in_force_to"] if picked["in_force_to"] else "open"
+        in_force = f"{picked['in_force_from']} to {end} (key date {picked['key_date']}, {picked['date_basis']})"
+        units.append(
+            make_unit("LAW", item["tier"], item["weight"], f"{picked['doc_id']} {picked['section_ref']}", doc["raw_text"], in_force)
+        )
+        receipts.append(picked)
+    return {"units": units, "receipts": receipts, "not_in_packet": not_in_packet}
+
+
+# INST-O2-05: NO_COUNTED_DATES_IN_A_REPLY
+def check_reply_dates(reply_text: str, packet_text: str) -> dict:
+    """Catch a reply that works out a date instead of quoting one.
+
+    Inputs: reply_text, the AI's reply; packet_text, the packet it was given.
+    Outputs: {"status": "PASS" or "FLAGGED", "flags": [{"kind", "text"}]}.
+        DATE_NOT_IN_PACKET: an ISO or written date (such as "June 2, 2025" or
+        "2 June 2025") in the reply that is not in the packet in the same form.
+        COUNTED_DATE: a sentence outside double quotes that holds a number of
+        days, weeks or months and one of after, before, from, within or by.
+    Errors: O2_BAD_TEXT (either argument is not text).
+    """
+    if not isinstance(reply_text, str) or not isinstance(packet_text, str):
+        raise ValueError("O2_BAD_TEXT: both the reply and the packet must be text")
+    flags: list = []
+    found: list = []
+    for pattern in (_ISO_DATE, _WRITTEN_DATE):
+        found.extend((match.start(), match.group(0)) for match in pattern.finditer(reply_text))
+    reported: set = set()
+    for _, text in sorted(found):
+        if text not in packet_text and text not in reported:
+            reported.add(text)
+            flags.append({"kind": "DATE_NOT_IN_PACKET", "text": text})
+    unquoted = re.sub(r'"[^"]*"', "", reply_text)
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", unquoted):
+        if _COUNT_WORDS.search(sentence) and _LINK_WORDS.search(sentence):
+            flags.append({"kind": "COUNTED_DATE", "text": sentence.strip()})
+    return {"status": "FLAGGED" if flags else "PASS", "flags": flags}
