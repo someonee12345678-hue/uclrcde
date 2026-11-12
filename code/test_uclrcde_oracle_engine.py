@@ -717,5 +717,214 @@ class UclrcdeBatchO3Tests(unittest.TestCase):
             self.assertIn(f"## {number}. {title} ", engine.ORACLE_INSTRUCTIONS)
 
 
+class UclrcdeBatchO4Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: ORACLE = INTAKE -> clipboard")
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="uclrcde_o4_")
+        self.db = Path(self.temp.name) / "state" / "synthetic.db"
+        core.init_uclrcde_db_and_register_matter(
+            self.db, MATTER, "Jane Roe v. John Doe (made-up)", "BC", "Supreme Court", "APPLICANT"
+        )
+        core.init_uclrcde_db_and_register_matter(
+            self.db, "MATTER-SYNTH-0002", "Other made-up matter", "BC", "Supreme Court", "APPLICANT"
+        )
+        core.ingest_and_lock_legal_source_document(self.db, MATTER, DOC_ID, "Made-up affidavit", DOC_TEXT, "OWN_CASE")
+        core.ingest_and_lock_legal_source_document(
+            self.db, "MATTER-SYNTH-0002", "DOC-OTHER", "Other made-up paper", "1. Another made-up line.\n", "OWN_CASE"
+        )
+        self.intake = engine.start_fact_intake(self.db, MATTER, ["What happened first?", "Who was there?"])["intake_id"]
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def fact(self, text: str, date: str = "", certainty: str = "unknown", parties: list | None = None, ref: str = "") -> dict:
+        """Make a fact dict for tests.
+
+        Inputs: text, date, certainty, parties and source ref.
+        Outputs: a fact dict as O4-02 wants it.
+        Errors: none.
+        """
+        return {
+            "text": text,
+            "event_date": date,
+            "date_certainty": certainty,
+            "source_ref": ref,
+            "parties": ["applicant"] if parties is None else parties,
+        }
+
+    def assert_refused(self, code: str, call) -> None:
+        """Check that a call raises ValueError starting with a code.
+
+        Inputs: code, call (a function with no arguments).
+        Outputs: None.
+        Errors: assertion failure.
+        """
+        with self.assertRaises(ValueError) as caught:
+            call()
+        self.assertTrue(str(caught.exception).startswith(code), str(caught.exception))
+
+    def rows(self, sql: str) -> list:
+        """Read rows from the test database.
+
+        Inputs: sql, a SELECT statement.
+        Outputs: the rows.
+        Errors: none.
+        """
+        conn = core.open_uclrcde_db(self.db)
+        try:
+            return conn.execute(sql).fetchall()
+        finally:
+            conn.close()
+
+    def test_o4_01_starts_with_questions_and_closing_line(self):
+        started = engine.start_fact_intake(self.db, MATTER, ["Question one?", "Question two?"])
+        self.assertEqual(started["questions"], ["Question one?", "Question two?"])
+        self.assertEqual(started["round"], 1)
+        self.assertEqual(started["closing_line"], "Is that all, or is there more?")
+        self.assertNotEqual(started["intake_id"], self.intake)
+        stored = self.rows(f"SELECT position, question FROM intake_questions WHERE intake_id = {started['intake_id']} ORDER BY position")
+        self.assertEqual(stored, [(1, "Question one?"), (2, "Question two?")])
+        session = self.rows(f"SELECT case_id, started_at FROM intake_sessions WHERE intake_id = {started['intake_id']}")
+        self.assertEqual(session[0][0], MATTER)
+        self.assertTrue(session[0][1].endswith("+00:00"))
+
+    def test_o4_01_refuses_unknown_case(self):
+        self.assert_refused("O4_UNKNOWN_CASE", lambda: engine.start_fact_intake(self.db, "MATTER-NOPE", ["Question?"]))
+        for bad in ([], ["Fine?", "   "], [5], "Question?", None):
+            with self.subTest(bad=bad):
+                self.assert_refused("O4_NO_QUESTIONS", lambda: engine.start_fact_intake(self.db, MATTER, bad))
+
+    def test_o4_02_adds_fact_and_returns_flags(self):
+        first = engine.add_intake_fact(self.db, self.intake, self.fact("I gave the made-up deposit.", "2025-01-05", "exact", ["applicant"], f"{DOC_ID} para 1"))
+        self.assertEqual(first["flags"], [])
+        second = engine.add_intake_fact(self.db, self.intake, self.fact("I gave the made-up deposit."))
+        self.assertEqual(second["flags"], [{"kind": "REPEAT", "other_fact_id": first["fact_id"]}])
+        stored = self.rows(f"SELECT round, text, event_date, date_certainty, source_ref, parties_json FROM intake_facts WHERE fact_id = {first['fact_id']}")
+        self.assertEqual(stored, [(1, "I gave the made-up deposit.", "2025-01-05", "exact", f"{DOC_ID} para 1", '["applicant"]')])
+        engine.end_intake_round(self.db, self.intake, "maybe")
+        third = engine.add_intake_fact(self.db, self.intake, self.fact("A different made-up note."))
+        self.assertEqual(self.rows(f"SELECT round FROM intake_facts WHERE fact_id = {third['fact_id']}"), [(2,)])
+
+    def test_o4_02_refuses_fact_after_close(self):
+        engine.end_intake_round(self.db, self.intake, "That's all.")
+        self.assert_refused("O4_INTAKE_CLOSED", lambda: engine.add_intake_fact(self.db, self.intake, self.fact("Late made-up fact.")))
+        self.assert_refused("O4_UNKNOWN_INTAKE", lambda: engine.add_intake_fact(self.db, 999, self.fact("Made-up fact.")))
+        self.assert_refused("O4_UNKNOWN_INTAKE", lambda: engine.add_intake_fact(self.db, "1", self.fact("Made-up fact.")))
+        other = engine.start_fact_intake(self.db, MATTER, ["Question?"])["intake_id"]
+        bad_facts = [
+            self.fact("   "),
+            self.fact("Made-up fact.", "2025-13-01", "exact"),
+            self.fact("Made-up fact.", "01/02/2025", "exact"),
+            self.fact("Made-up fact.", "", "sure"),
+            self.fact("Made-up fact.", parties=["Jane Roe"]),
+            self.fact("Made-up fact.", parties="applicant"),
+            self.fact("Made-up fact.", ref="DOC-NOPE para 1"),
+            self.fact("Made-up fact.", ref="DOC-OTHER para 1"),
+            self.fact("Made-up fact.", ref=DOC_ID),
+            {"text": "Made-up fact."},
+            "not a dict",
+        ]
+        for bad in bad_facts:
+            with self.subTest(bad=bad):
+                self.assert_refused("O4_BAD_FACT", lambda: engine.add_intake_fact(self.db, other, bad))
+        self.assertEqual(self.rows(f"SELECT COUNT(*) FROM intake_facts WHERE intake_id = {other}"), [(0,)])
+        engine.add_intake_fact(self.db, other, self.fact("Made-up fact.", parties=["applicant", "respondent"]))
+
+    def test_o4_03_flags_contradiction_with_first_fact_not_only_last(self):
+        first = engine.add_intake_fact(self.db, self.intake, self.fact("The landlord returned the deposit."))["fact_id"]
+        middle = engine.add_intake_fact(self.db, self.intake, self.fact("We met on a rainy afternoon in a made-up park."))["fact_id"]
+        last = engine.add_intake_fact(self.db, self.intake, self.fact("Winter came early that made-up year."))["fact_id"]
+        newest = engine.add_intake_fact(self.db, self.intake, self.fact("The landlord never returned the deposit."))
+        self.assertEqual(newest["flags"], [{"kind": "POSSIBLE_CONTRADICTION", "other_fact_id": first}])
+        result = engine.compare_fact_with_earlier(self.db, self.intake, newest["fact_id"])
+        self.assertEqual(result["compared_with"], [first, middle, last])
+        self.assertEqual(result["flags"], newest["flags"])
+        self.assertEqual(result["fact_id"], newest["fact_id"])
+        self.assertEqual(engine.compare_fact_with_earlier(self.db, self.intake, first)["compared_with"], [])
+        both_negative = engine.add_intake_fact(self.db, self.intake, self.fact("The landlord did not return the deposit."))
+        kinds = {(f["kind"], f["other_fact_id"]) for f in both_negative["flags"]}
+        self.assertIn(("POSSIBLE_CONTRADICTION", first), kinds)
+        self.assertNotIn(("POSSIBLE_CONTRADICTION", newest["fact_id"]), kinds)
+
+    def test_o4_03_same_date_different_account_and_ratio(self):
+        a = engine.add_intake_fact(self.db, self.intake, self.fact("I stayed home all day with the made-up cat.", "2025-02-02", "exact", ["applicant"]))["fact_id"]
+        b = engine.add_intake_fact(self.db, self.intake, self.fact("Rain fell on the harbour.", "2025-02-02", "exact", ["applicant", "respondent"]))
+        self.assertEqual(b["flags"], [{"kind": "SAME_DATE_DIFFERENT_ACCOUNT", "other_fact_id": a}])
+        c = engine.add_intake_fact(self.db, self.intake, self.fact("Rain fell on the harbour again.", "2025-02-02", "exact", ["witness"]))
+        self.assertEqual([f for f in c["flags"] if f["other_fact_id"] == a], [])
+        d = engine.add_intake_fact(self.db, self.intake, self.fact("Zebras crossed the made-up road.", "2025-02-02", "approximate", ["applicant"]))
+        self.assertEqual(d["flags"], [])
+        loose = engine.compare_fact_with_earlier(self.db, self.intake, c["fact_id"], 0.5)
+        self.assertEqual(loose["flags"][-1]["kind"], "REPEAT")
+
+    def test_o4_03_refuses_bad_ratio(self):
+        fact_id = engine.add_intake_fact(self.db, self.intake, self.fact("A made-up fact."))["fact_id"]
+        for bad in (0.49, 1.01, "0.9", None, True):
+            with self.subTest(bad=bad):
+                self.assert_refused("O4_BAD_RATIO", lambda: engine.compare_fact_with_earlier(self.db, self.intake, fact_id, bad))
+        self.assert_refused("O4_UNKNOWN_FACT", lambda: engine.compare_fact_with_earlier(self.db, self.intake, 9999))
+        other = engine.start_fact_intake(self.db, MATTER, ["Question?"])["intake_id"]
+        self.assert_refused("O4_UNKNOWN_FACT", lambda: engine.compare_fact_with_earlier(self.db, other, fact_id))
+        self.assertEqual(engine.compare_fact_with_earlier(self.db, self.intake, fact_id, 0.5)["flags"], [])
+        self.assertEqual(engine.compare_fact_with_earlier(self.db, self.intake, fact_id, 1.0)["flags"], [])
+
+    def test_o4_04_thats_all_closes_intake(self):
+        for number, answer in enumerate(["that's all", "  That is ALL. ", "Nothing more", "no more.", "That’s all"]):
+            with self.subTest(answer=answer):
+                intake = engine.start_fact_intake(self.db, MATTER, ["Question?"])["intake_id"]
+                self.assertEqual(engine.end_intake_round(self.db, intake, answer), {"status": "CLOSED"})
+                self.assertEqual(self.rows(f"SELECT COUNT(*) FROM intake_closures WHERE intake_id = {intake}"), [(1,)])
+                self.assert_refused("O4_INTAKE_CLOSED", lambda: engine.end_intake_round(self.db, intake, "that's all"))
+
+    def test_o4_04_other_answer_keeps_it_open(self):
+        first = engine.end_intake_round(self.db, self.intake, "maybe")
+        self.assertEqual(first, {"status": "OPEN", "round": 2, "closing_line": "Is that all, or is there more?"})
+        second = engine.end_intake_round(self.db, self.intake, "that's all, thanks")
+        self.assertEqual(second["status"], "OPEN")
+        self.assertEqual(second["round"], 3)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM intake_closures"), [(0,)])
+        self.assertEqual(
+            self.rows(f"SELECT round FROM intake_round_ends WHERE intake_id = {self.intake} ORDER BY round"), [(1,), (2,)]
+        )
+        self.assert_refused("O4_BAD_ANSWER", lambda: engine.end_intake_round(self.db, self.intake, None))
+        self.assert_refused("O4_UNKNOWN_INTAKE", lambda: engine.end_intake_round(self.db, 999, "that's all"))
+
+    def test_o4_05_closed_intake_gives_tier_3_fact_units(self):
+        first = engine.add_intake_fact(self.db, self.intake, self.fact("  The landlord returned the deposit.  "))["fact_id"]
+        second = engine.add_intake_fact(self.db, self.intake, self.fact("The landlord never returned the deposit."))["fact_id"]
+        engine.end_intake_round(self.db, self.intake, "that's all")
+        ready = engine.facts_ready_for_analysis(self.db, self.intake)
+        self.assertEqual([u["source_ref"] for u in ready["units"]], [f"intake {self.intake} fact {first}", f"intake {self.intake} fact {second}"])
+        self.assertTrue(all(u["ladder"] == "FACT" and u["tier"] == 3 and u["weight"] == 30 for u in ready["units"]))
+        self.assertEqual(ready["units"][0]["verbatim_text"], "  The landlord returned the deposit.  ")
+        self.assertEqual(ready["open_flags"], [{"fact_id": second, "kind": "POSSIBLE_CONTRADICTION", "other_fact_id": first}])
+        self.assertEqual(engine.facts_ready_for_analysis(self.db, self.intake, 59)["units"][0]["weight"], 59)
+        self.assertEqual(len(self.rows("SELECT * FROM intake_facts")), 2)
+
+    def test_o4_05_open_intake_refused(self):
+        engine.add_intake_fact(self.db, self.intake, self.fact("A made-up fact."))
+        self.assert_refused("O4_INTAKE_OPEN", lambda: engine.facts_ready_for_analysis(self.db, self.intake))
+        engine.end_intake_round(self.db, self.intake, "maybe")
+        self.assert_refused("O4_INTAKE_OPEN", lambda: engine.facts_ready_for_analysis(self.db, self.intake))
+        self.assert_refused("O4_UNKNOWN_INTAKE", lambda: engine.facts_ready_for_analysis(self.db, 999))
+        engine.end_intake_round(self.db, self.intake, "no more")
+        self.assert_refused("O1_BAD_WEIGHT", lambda: engine.facts_ready_for_analysis(self.db, self.intake, 60))
+
+    def test_o4_hygiene_new_intake_code_keeps_the_rules(self):
+        source = Path(engine.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and ("intake" in node.name or "fact" in node.name):
+                self.assertFalse(node.name.startswith(("export", "write_", "save", "persist", "serialize", "to_")), node.name)
+                self.assertIsNotNone(node.returns, node.name)
+                for label in ("Inputs:", "Outputs:", "Errors:"):
+                    self.assertIn(label, ast.get_docstring(node) or "", node.name)
+        self.assertNotIn("DELETE FROM INTAKE_", source.upper())
+        self.assertNotIn("UPDATE INTAKE_", source.upper())
+
+
 if __name__ == "__main__":
     unittest.main()
