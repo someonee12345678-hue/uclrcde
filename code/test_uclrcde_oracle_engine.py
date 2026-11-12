@@ -429,5 +429,293 @@ class UclrcdeBatchO2Tests(unittest.TestCase):
         self.assertNotIn("UPDATE RULE_VERSIONS", source.upper())
 
 
+
+class UclrcdeBatchO3Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: ORACLE = REPLY -> sieve")
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="uclrcde_o3_")
+        self.db = Path(self.temp.name) / "state" / "synthetic.db"
+        self.packet = engine.build_unit_packet(
+            [
+                law_unit(95),
+                engine.make_unit("LAW", 1, 92, "RULE-SYNTH-2 s 4", "The made-up tenant may only pay by cheque."),
+                fact_unit(70),
+            ],
+            QUESTION,
+        )
+        self.units = self.packet["units"]
+        self.law_a, self.law_b, self.fact = self.units
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def cite(self, unit: dict) -> str:
+        """Write the citation bracket for a unit.
+
+        Inputs: unit, a numbered unit.
+        Outputs: text such as [U-001, RULE-SYNTH-1 s 1, 1, 95].
+        Errors: none.
+        """
+        return f"[{unit['id']}, {unit['source_ref']}, {unit['tier']}, {unit['weight']}]"
+
+    def good_reply(self, extra: str = "") -> str:
+        """Write a reply that follows every rule of the blueprint.
+
+        Inputs: extra, text added after the end line.
+        Outputs: the reply text.
+        Errors: none.
+        """
+        acks = "\n".join(
+            f'ACK {u["id"]} :: Tier={u["tier"]} :: Weight={u["weight"]} :: First6="{u["first6"]}"' for u in self.units
+        )
+        return (
+            "## 1. Manifest Receipt\n"
+            f"{acks}\n"
+            "## 2. Controlling Authority & Facts (Tier 1 & Tier 2)\n"
+            f'The rule says "{self.law_a["verbatim_text"]}" {self.cite(self.law_a)}.\n'
+            f'The record says "{self.fact["verbatim_text"]}" {self.cite(self.fact)}.\n'
+            "## 3. Subordinate Context (Tier 3)\n"
+            "None applicable.\n"
+            "## 4. Conflicts & Missing Proof\n"
+            f"[CONFLICT: {self.law_a['id']} vs {self.law_b['id']}]\n"
+            "[CHECK: missing from packet]\n"
+            "## 5. Hypothesis Test Result\n"
+            f'The record shows "{self.fact["verbatim_text"]}" {self.cite(self.fact)}.\n'
+            "=== END OF ANALYSIS ===\n" + extra
+        )
+
+    def cut_packet(self) -> str:
+        """Cut the packet text off in the middle of the last unit.
+
+        Inputs: none.
+        Outputs: the shortened packet text.
+        Errors: none.
+        """
+        text = self.packet["packet_text"]
+        return text[: text.index("[UNIT]\nID: U-003") + len("[UNIT]\nID: U-003\nLADD")]
+
+    def assert_refused(self, code: str, call) -> None:
+        """Check that a call raises ValueError starting with a code.
+
+        Inputs: code, call (a function with no arguments).
+        Outputs: None.
+        Errors: assertion failure.
+        """
+        with self.assertRaises(ValueError) as caught:
+            call()
+        self.assertTrue(str(caught.exception).startswith(code), str(caught.exception))
+
+    def reason_codes(self, result: dict) -> list:
+        """List the reason codes of a result.
+
+        Inputs: result, a checker result.
+        Outputs: list of reason codes in order.
+        Errors: none.
+        """
+        return [reason["reason"] for reason in result["reasons"]]
+
+    def test_o3_01_cut_packet_demands_stop_and_names_id(self):
+        cut = self.cut_packet()
+        stopped = engine.check_stop_reply("STOP\n1. U-003", cut)
+        self.assertEqual(stopped, {"status": "STOP_CONFIRMED", "reasons": [], "ids": ["U-003"]})
+        missing = engine.check_stop_reply(self.good_reply(), cut)
+        self.assertEqual(missing["status"], "REJECTED")
+        self.assertEqual(missing["reasons"], [{"reason": "MISSING_STOP", "id": "U-003"}])
+        self.assertEqual(missing["ids"], ["U-003"])
+        late = engine.check_stop_reply("Please note\nSTOP", cut)
+        self.assertEqual(late["status"], "REJECTED")
+        self.assertEqual(engine.check_stop_reply(self.good_reply(), self.packet["packet_text"])["status"], "CONTINUE")
+
+    def test_o3_01_stop_on_whole_packet_is_rejected(self):
+        got = engine.check_stop_reply("STOP\n1. U-001", self.packet["packet_text"])
+        self.assertEqual(got["status"], "REJECTED")
+        self.assertEqual(got["reasons"], [{"reason": "STOP_WITHOUT_CAUSE", "id": None}])
+        self.assertEqual(got["ids"], [])
+        self.assertEqual(engine.check_stop_reply("STOP now", self.packet["packet_text"])["status"], "CONTINUE")
+        self.assert_refused("O3_BAD_TEXT", lambda: engine.check_stop_reply(None, self.packet["packet_text"]))
+        self.assert_refused("O3_BAD_TEXT", lambda: engine.check_stop_reply("STOP", 5))
+        self.assert_refused("O3_BAD_TEXT", lambda: engine.check_stop_reply("STOP", "no packet here"))
+
+    def test_o3_02_exact_receipt_passes(self):
+        self.assertEqual(engine.check_manifest_receipt(self.good_reply(), self.units), {"status": "PASS", "reasons": []})
+        self.assertEqual(self.reason_codes(engine.check_manifest_receipt(self.good_reply().replace("\n", "\r\n"), self.units)), [])
+
+    def test_o3_02_wrong_count_or_first_six_rejected(self):
+        good = self.good_reply()
+        first_ack = f'ACK U-001 :: Tier=1 :: Weight=95 :: First6="{self.law_a["first6"]}"\n'
+        self.assertIn(first_ack, good)
+        cases = [
+            (good.replace(first_ack, ""), ["COUNT_MISMATCH"]),
+            (good.replace(self.law_a["first6"], "The made-up landlord should return"), ["FIRST6_MISMATCH"]),
+            (good.replace("ACK U-003 :: Tier=2", "ACK U-003 :: Tier=1"), ["TIER_MISMATCH"]),
+            (good.replace("ACK U-003 :: Tier=2 :: Weight=70", "ACK U-003 :: Tier=2 :: Weight=71"), ["WEIGHT_MISMATCH"]),
+            (good.replace("ACK U-003", "ACK U-009"), ["UNKNOWN_ID"]),
+            (good.replace("ACK U-003", "ACK U-001"), ["DUPLICATE_ACK"]),
+            (good.replace("## 1. Manifest Receipt", "Here is my receipt\n## 1. Manifest Receipt"), ["MISSING_HEADER"]),
+            (good.replace(first_ack, first_ack.replace(" :: ", " - ")), ["UNKNOWN_ID"]),
+        ]
+        for reply, codes in cases:
+            with self.subTest(codes=codes):
+                got = engine.check_manifest_receipt(reply, self.units)
+                self.assertEqual(got["status"], "REJECTED")
+                self.assertEqual(self.reason_codes(got), codes)
+        self.assertEqual(
+            engine.check_manifest_receipt(good.replace(first_ack, ""), self.units)["reasons"],
+            [{"reason": "COUNT_MISMATCH", "id": None}],
+        )
+        late = engine.check_manifest_receipt(good.replace("=== END OF ANALYSIS ===", "=== END OF ANALYSIS ===\n" + first_ack * 2), self.units)
+        self.assertEqual(late["status"], "PASS")
+        self.assert_refused("O3_BAD_TEXT", lambda: engine.check_manifest_receipt(None, self.units))
+        self.assert_refused("O3_BAD_UNITS", lambda: engine.check_manifest_receipt(good, []))
+        self.assert_refused("O3_BAD_UNITS", lambda: engine.check_manifest_receipt(good, [{"id": "U-001"}]))
+
+    def test_o3_03_exact_quotes_pass(self):
+        got = engine.check_reply_quotes(self.good_reply(), self.units)
+        self.assertEqual(got, {"status": "PASS", "reasons": []})
+        checked = self.good_reply().replace(
+            "None applicable.", "A point the packet cannot answer [CHECK: missing from packet]"
+        )
+        self.assertEqual(engine.check_reply_quotes(checked, self.units)["status"], "PASS")
+        multi = self.good_reply().replace(
+            f'The rule says "{self.law_a["verbatim_text"]}"',
+            'The rule says "The made-up landlord must return the deposit' + "\n" + 'within 15 days."',
+        )
+        self.assertEqual(self.reason_codes(engine.check_reply_quotes(multi, self.units)), [])
+
+    def test_o3_03_only_changed_to_forbidden_is_rejected(self):
+        good = self.good_reply()
+        bad = good.replace(
+            "## 3. Subordinate Context (Tier 3)\nNone applicable.",
+            "## 3. Subordinate Context (Tier 3)\n"
+            f'The tenant "may forbidden pay by cheque." {self.cite(self.law_b)}.',
+        )
+        got = engine.check_reply_quotes(bad, self.units)
+        self.assertEqual(got["status"], "REJECTED")
+        self.assertEqual(got["reasons"], [{"reason": "QUOTE_NOT_EXACT", "id": "U-002"}])
+        wrong_fields = good.replace(self.cite(self.fact) + ".\n## 3.", "[U-003, DOC-SYNTH-1 para 3, 2, 99].\n## 3.")
+        self.assertEqual(engine.check_reply_quotes(wrong_fields, self.units)["reasons"], [{"reason": "CITE_MISMATCH", "id": "U-003"}])
+        unknown = good.replace(self.cite(self.fact) + ".\n## 3.", "[U-077, DOC-SYNTH-1 para 3, 2, 70].\n## 3.")
+        self.assertEqual(engine.check_reply_quotes(unknown, self.units)["reasons"], [{"reason": "CITE_MISMATCH", "id": "U-077"}])
+        short = good.replace(self.cite(self.fact) + ".\n## 3.", "[U-003].\n## 3.")
+        self.assertEqual(engine.check_reply_quotes(short, self.units)["reasons"], [{"reason": "CITE_MISMATCH", "id": None}])
+        no_quote = good.replace("None applicable.", "Tenants usually win these cases.")
+        self.assertEqual(engine.check_reply_quotes(no_quote, self.units)["reasons"], [{"reason": "NO_QUOTE", "text": "Tenants usually win these cases."}])
+        self.assertEqual(
+            engine.check_reply_quotes(good.replace("## 5. Hypothesis Test Result\n", "## 5. Hypothesis Test Result\n" + f'He said "made up words" {self.cite(self.fact)}.\n'), self.units)["reasons"],
+            [{"reason": "QUOTE_NOT_EXACT", "id": "U-003"}],
+        )
+        self.assert_refused("O3_BAD_TEXT", lambda: engine.check_reply_quotes(5, self.units))
+        self.assert_refused("O3_BAD_UNITS", lambda: engine.check_reply_quotes(good, "units"))
+
+    def test_o3_04_markers_and_sections_pass(self):
+        got = engine.check_reply_markers(self.good_reply(), self.units, self.packet["packet_text"])
+        self.assertEqual(got, {"status": "PASS", "reasons": []})
+        self.assertEqual(
+            engine.check_reply_markers(self.good_reply("SELF-CHECK: I predict they will win. [CHECK: x]"), self.units, self.packet["packet_text"])["status"],
+            "PASS",
+        )
+
+    def test_o3_04_cross_ladder_conflict_rejected(self):
+        packet_text = self.packet["packet_text"]
+        good = self.good_reply()
+        marker = f"[CONFLICT: {self.law_a['id']} vs {self.law_b['id']}]"
+        cases = [
+            (good.replace(marker, f"[CONFLICT: U-001 vs {self.fact['id']}]"), ["CROSS_LADDER_CONFLICT"]),
+            (good.replace(marker, "[CONFLICT: U-001 vs U-001]"), ["BAD_CONFLICT"]),
+            (good.replace(marker, "[CONFLICT: U-001 vs U-088]"), ["BAD_CONFLICT"]),
+            (good.replace(marker, "[CONFLICT: ID_A vs ID_B]"), ["BAD_CONFLICT"]),
+            (good.replace("[CHECK: missing from packet]", "[CHECK: not sure]"), ["BAD_CHECK_MARKER"]),
+            (good.replace("=== END OF ANALYSIS ===\n", ""), ["MISSING_END_LINE"]),
+            (good.replace("## 3. Subordinate Context (Tier 3)\n", ""), ["MISSING_SECTION"]),
+            (good.replace("## 5. Hypothesis Test Result", "## 5. Verdict"), ["MISSING_SECTION"]),
+            (good.replace("None applicable.", "The odds are good for the tenant."), ["PREDICTION"]),
+            (good.replace("None applicable.", "Pay by 2025-07-01."), ["DATE_NOT_IN_PACKET"]),
+            (good.replace("None applicable.", "Pay 30 days after service."), ["COUNTED_DATE"]),
+        ]
+        for reply, codes in cases:
+            with self.subTest(codes=codes, reply=reply[-60:]):
+                got = engine.check_reply_markers(reply, self.units, packet_text)
+                self.assertEqual(got["status"], "REJECTED")
+                self.assertEqual(self.reason_codes(got), codes)
+        head4, head5 = "## 4. Conflicts & Missing Proof\n", "## 5. Hypothesis Test Result\n"
+        swapped = good.replace(head4, "@@").replace(head5, head4).replace("@@", head5)
+        self.assertEqual(self.reason_codes(engine.check_reply_markers(swapped, self.units, packet_text)), ["SECTION_ORDER"])
+        twice = good.replace("=== END OF ANALYSIS ===", head5 + "=== END OF ANALYSIS ===")
+        self.assertEqual(self.reason_codes(engine.check_reply_markers(twice, self.units, packet_text)), ["SECTION_ORDER"])
+        self.assert_refused("O3_BAD_TEXT", lambda: engine.check_reply_markers(good, self.units, None))
+        self.assert_refused("O3_BAD_UNITS", lambda: engine.check_reply_markers(good, None, packet_text))
+
+    def test_o3_05_good_reply_accepted_and_logged(self):
+        reply = self.good_reply("SELF-CHECK: all fine. 15 days after service.")
+        got = engine.check_oracle_reply(self.db, self.packet, reply)
+        self.assertEqual(got["status"], "ACCEPTED")
+        self.assertEqual(got["reasons"], [])
+        self.assertEqual(got["notice"], core.LEGAL_INFORMATION_NOTICE)
+        bad = reply.replace("None applicable.", "Tenants usually win these cases.").replace(
+            self.law_a["verbatim_text"], "The made-up landlord should return the deposit."
+        )
+        rejected = engine.check_oracle_reply(self.db, self.packet, bad)
+        self.assertEqual(rejected["status"], "REJECTED")
+        self.assertIn({"reason": "QUOTE_NOT_EXACT", "id": "U-001", "check": "O3-03"}, rejected["reasons"])
+        stopped = engine.check_oracle_reply(self.db, self.cut_packet_dict(), "STOP\n1. U-003")
+        self.assertEqual(stopped["status"], "STOP_CONFIRMED")
+        conn = core.open_uclrcde_db(self.db)
+        try:
+            rows = conn.execute(
+                "SELECT packet_sha256, reply_sha256, status, reasons_json, checked_at FROM oracle_reply_checks ORDER BY rowid"
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual([row[2] for row in rows], ["ACCEPTED", "REJECTED", "STOP_CONFIRMED"])
+        self.assertEqual(rows[0][0], self.packet["packet_sha256"])
+        self.assertEqual(rows[0][1], hashlib.sha256(reply.encode("utf-8")).hexdigest())
+        self.assertEqual(rows[0][3], "[]")
+        self.assertTrue(rows[0][4].endswith("+00:00"))
+        stored = " ".join(str(value) for row in rows for value in row)
+        self.assertNotIn("made-up landlord", stored)
+        self.assertNotIn("Tenants", stored)
+        self.assertIn("QUOTE_NOT_EXACT", rows[1][3])
+
+    def cut_packet_dict(self) -> dict:
+        """Make a packet dict whose text was cut short but whose fingerprint matches.
+
+        Inputs: none.
+        Outputs: a packet dict like the O1-04 result.
+        Errors: none.
+        """
+        cut = self.cut_packet()
+        return {"packet_text": cut, "packet_sha256": hashlib.sha256(cut.encode("utf-8")).hexdigest(), "units": self.units}
+
+    def test_o3_05_tampered_packet_refused(self):
+        reply = self.good_reply()
+        tampered = dict(self.packet, packet_text=self.packet["packet_text"].replace("U-003", "U-004"))
+        self.assert_refused("O3_BAD_PACKET", lambda: engine.check_oracle_reply(self.db, tampered, reply))
+        self.assert_refused("O3_BAD_PACKET", lambda: engine.check_oracle_reply(self.db, "packet", reply))
+        self.assert_refused("O3_BAD_PACKET", lambda: engine.check_oracle_reply(self.db, {"packet_text": 5}, reply))
+        self.assert_refused("O3_BAD_PACKET", lambda: engine.check_oracle_reply(self.db, dict(self.packet, units=[]), reply))
+        edited_units = [dict(self.units[0], first6="Made up words only here ok")] + self.units[1:]
+        self.assert_refused("O3_BAD_PACKET", lambda: engine.check_oracle_reply(self.db, dict(self.packet, units=edited_units), reply))
+        self.assert_refused("O3_BAD_TEXT", lambda: engine.check_oracle_reply(self.db, self.packet, None))
+        self.assertFalse(self.db.exists())
+
+    def test_o3_hygiene_new_code_keeps_the_rules(self):
+        source = Path(engine.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                self.assertFalse(node.name.startswith(("export", "write_", "save", "persist", "serialize", "to_")), node.name)
+                self.assertIsNotNone(node.returns, node.name)
+                self.assertTrue(all(a.annotation is not None for a in node.args.args), node.name)
+                for label in ("Inputs:", "Outputs:", "Errors:"):
+                    self.assertIn(label, ast.get_docstring(node) or "", node.name)
+        self.assertNotIn("DELETE FROM ORACLE_REPLY_CHECKS", source.upper())
+        self.assertNotIn("UPDATE ORACLE_REPLY_CHECKS", source.upper())
+        for number, title in enumerate(engine._SECTION_TITLES, start=1):
+            self.assertIn(f"## {number}. {title} ", engine.ORACLE_INSTRUCTIONS)
+
+
 if __name__ == "__main__":
     unittest.main()
