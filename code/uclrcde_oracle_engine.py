@@ -1136,3 +1136,361 @@ def check_oracle_reply(db_path: str, packet: dict, reply_text: str) -> dict:
     finally:
         conn.close()
     return {"status": status, "reasons": reasons, "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+# ---------------------------------------------------------------------------
+# Batch O4: fact intake. A person tells the facts first; nothing is analysed
+# until the person closes intake.
+# ---------------------------------------------------------------------------
+import difflib
+
+_CLOSING_LINE = "Is that all, or is there more?"
+_CERTAINTIES = ("exact", "approximate", "unknown")
+_CLOSE_ANSWERS = ("that's all", "that is all", "nothing more", "no more")
+_NAME_LOOK = re.compile(r"\b[A-Z][a-z]+\b(?:\s+\b[A-Z][a-z]+\b)+")
+_NEGATION_WORD = re.compile(r"\b(?:not|never|no)\b")
+_FACT_KEYS = ("text", "event_date", "date_certainty", "source_ref", "parties")
+
+
+def _ensure_intake_tables(conn: sqlite3.Connection) -> None:
+    """Create the add-only intake tables when they are not there yet.
+
+    Inputs: conn, an open UCLRCDE database connection.
+    Outputs: None.
+    Errors: sqlite3 errors pass through.
+    """
+    with conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS intake_sessions ("
+            "intake_id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, started_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS intake_questions ("
+            "intake_id INTEGER NOT NULL, position INTEGER NOT NULL, question TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS intake_facts ("
+            "fact_id INTEGER PRIMARY KEY, intake_id INTEGER NOT NULL, round INTEGER NOT NULL, "
+            "text TEXT NOT NULL, event_date TEXT NOT NULL, date_certainty TEXT NOT NULL, "
+            "source_ref TEXT NOT NULL, parties_json TEXT NOT NULL, added_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS intake_round_ends ("
+            "intake_id INTEGER NOT NULL, round INTEGER NOT NULL, ended_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS intake_closures (intake_id INTEGER NOT NULL, closed_at TEXT NOT NULL)"
+        )
+
+
+def _intake_case(conn: sqlite3.Connection, intake_id: object) -> str:
+    """Return the case of an intake, or refuse when there is no such intake.
+
+    Inputs: conn, an open database connection; intake_id, anything.
+    Outputs: the case ID of the intake.
+    Errors: O4_UNKNOWN_INTAKE.
+    """
+    row = None
+    if _is_whole_number(intake_id):
+        row = conn.execute("SELECT case_id FROM intake_sessions WHERE intake_id = ?", (intake_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"O4_UNKNOWN_INTAKE: no intake {intake_id!r}")
+    return row[0]
+
+
+def _intake_is_closed(conn: sqlite3.Connection, intake_id: int) -> bool:
+    """Say whether the person has closed an intake.
+
+    Inputs: conn, an open database connection; intake_id, a known intake.
+    Outputs: True when a closure row exists.
+    Errors: none.
+    """
+    return conn.execute("SELECT 1 FROM intake_closures WHERE intake_id = ?", (intake_id,)).fetchone() is not None
+
+
+def _current_round(conn: sqlite3.Connection, intake_id: int) -> int:
+    """Work out the current round: 1 plus the number of round ends stored.
+
+    Inputs: conn, an open database connection; intake_id, a known intake.
+    Outputs: the round number, from 1.
+    Errors: none.
+    """
+    count = conn.execute("SELECT COUNT(*) FROM intake_round_ends WHERE intake_id = ?", (intake_id,)).fetchone()[0]
+    return 1 + count
+
+
+# INST-O4-01: START_INTAKE
+def start_fact_intake(db_path: str, case_id: str, questions: list) -> dict:
+    """Start a fact intake for a registered matter from a person's question list.
+
+    Inputs: db_path, a UCLRCDE database file; case_id, a registered matter;
+        questions, a list of non-blank question texts written by a person.
+    Outputs: {"intake_id", "questions", "round": 1, "closing_line"}. One row goes
+        into table intake_sessions and one per question into intake_questions.
+    Errors: O4_UNKNOWN_CASE, O4_NO_QUESTIONS (empty list or a blank question).
+    """
+    if not isinstance(questions, list) or not questions or not all(
+        isinstance(q, str) and q.strip() for q in questions
+    ):
+        raise ValueError("O4_NO_QUESTIONS: give a list of non-blank questions")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        try:
+            core._require_matter(conn, case_id)
+        except ValueError as error:
+            raise ValueError("O4_UNKNOWN_CASE: the case is not a registered matter") from error
+        _ensure_intake_tables(conn)
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO intake_sessions (case_id, started_at) VALUES (?, ?)",
+                (case_id, datetime.now(timezone.utc).isoformat()),
+            )
+            intake_id = cursor.lastrowid
+            for position, question in enumerate(questions, start=1):
+                conn.execute(
+                    "INSERT INTO intake_questions (intake_id, position, question) VALUES (?, ?, ?)",
+                    (intake_id, position, question),
+                )
+    finally:
+        conn.close()
+    return {"intake_id": intake_id, "questions": list(questions), "round": 1, "closing_line": _CLOSING_LINE}
+
+
+def _check_fact(conn: sqlite3.Connection, case_id: str, fact: object) -> None:
+    """Check that a fact is told with dates and roles only.
+
+    Inputs: conn, an open database connection; case_id, the intake's case;
+        fact, the dict a person gave.
+    Outputs: None.
+    Errors: O4_BAD_FACT.
+    """
+    if not isinstance(fact, dict) or any(key not in fact for key in _FACT_KEYS):
+        raise ValueError("O4_BAD_FACT: a fact needs text, event_date, date_certainty, source_ref and parties")
+    if not isinstance(fact["text"], str) or not fact["text"].strip():
+        raise ValueError("O4_BAD_FACT: the text is blank")
+    if fact["event_date"] != "" and not _real_iso_date(fact["event_date"]):
+        raise ValueError("O4_BAD_FACT: event_date must be blank or a real YYYY-MM-DD date")
+    if fact["date_certainty"] not in _CERTAINTIES:
+        raise ValueError("O4_BAD_FACT: date_certainty must be exact, approximate or unknown")
+    parties = fact["parties"]
+    if not isinstance(parties, list) or not all(isinstance(p, str) and p.strip() for p in parties):
+        raise ValueError("O4_BAD_FACT: parties must be a list of role tags")
+    if any(_NAME_LOOK.search(p) for p in parties):
+        raise ValueError("O4_BAD_FACT: a party tag looks like a name; use a role such as applicant")
+    source_ref = fact["source_ref"]
+    if not isinstance(source_ref, str):
+        raise ValueError("O4_BAD_FACT: source_ref must be text")
+    if source_ref.strip():
+        doc_id, _, pinpoint = source_ref.partition(" ")
+        if not pinpoint.strip():
+            raise ValueError("O4_BAD_FACT: source_ref needs a document ID and a pinpoint")
+        try:
+            doc = core._verified_document(conn, doc_id)
+        except ValueError as error:
+            raise ValueError("O4_BAD_FACT: source_ref is not a locked document") from error
+        if doc["case_id"] != case_id:
+            raise ValueError("O4_BAD_FACT: source_ref is a document of another case")
+
+
+def _flags_for_fact(conn: sqlite3.Connection, intake_id: int, fact_id: int, repeat_ratio: float) -> list:
+    """Compare one fact with every earlier fact of its intake.
+
+    Inputs: conn, an open database connection; intake_id and fact_id, a stored
+        fact; repeat_ratio, the match ratio for a repeat.
+    Outputs: a list of {"kind", "other_fact_id"}, at most one per earlier fact,
+        checked in the order POSSIBLE_CONTRADICTION, REPEAT,
+        SAME_DATE_DIFFERENT_ACCOUNT.
+    Errors: none.
+    """
+    columns = "fact_id, text, event_date, date_certainty, parties_json"
+    new = conn.execute(f"SELECT {columns} FROM intake_facts WHERE fact_id = ?", (fact_id,)).fetchone()
+    earlier = conn.execute(
+        f"SELECT {columns} FROM intake_facts WHERE intake_id = ? AND fact_id < ? ORDER BY fact_id",
+        (intake_id, fact_id),
+    ).fetchall()
+    new_text = new[1].lower()
+    new_stripped = " ".join(_NEGATION_WORD.sub(" ", new_text).split())
+    new_negated = _NEGATION_WORD.search(new_text) is not None
+    flags = []
+    for other in earlier:
+        other_text = other[1].lower()
+        ratio = difflib.SequenceMatcher(None, new_text, other_text).ratio()
+        other_stripped = " ".join(_NEGATION_WORD.sub(" ", other_text).split())
+        other_negated = _NEGATION_WORD.search(other_text) is not None
+        kind = None
+        if (
+            new_negated != other_negated
+            and difflib.SequenceMatcher(None, new_stripped, other_stripped).ratio() >= repeat_ratio
+        ):
+            kind = "POSSIBLE_CONTRADICTION"
+        elif ratio >= repeat_ratio:
+            kind = "REPEAT"
+        elif (
+            new[3] == "exact"
+            and other[3] == "exact"
+            and new[2] != ""
+            and new[2] == other[2]
+            and set(json.loads(new[4])) & set(json.loads(other[4]))
+            and ratio < 0.5
+        ):
+            kind = "SAME_DATE_DIFFERENT_ACCOUNT"
+        if kind is not None:
+            flags.append({"kind": kind, "other_fact_id": other[0]})
+    return flags
+
+
+# INST-O4-02: ADD_A_FACT
+def add_intake_fact(db_path: str, intake_id: int, fact: dict) -> dict:
+    """Store one fact exactly as told, then weigh it against every earlier fact.
+
+    Inputs: db_path, a UCLRCDE database file; intake_id, an open intake; fact,
+        {"text", "event_date" ("" or YYYY-MM-DD), "date_certainty" (exact,
+        approximate or unknown), "source_ref" ("" or "<locked doc ID> <pinpoint>"
+        of the intake's case), "parties" (a list of role tags)}.
+    Outputs: {"fact_id", "flags"}. The fact goes into table intake_facts with the
+        current round; flags come from the O4-03 comparison.
+    Errors: O4_UNKNOWN_INTAKE, O4_INTAKE_CLOSED, O4_BAD_FACT (blank text, bad
+        date or certainty, a party tag that looks like a name, or a source that
+        is not a locked document of the case).
+    """
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        _ensure_intake_tables(conn)
+        case_id = _intake_case(conn, intake_id)
+        if _intake_is_closed(conn, intake_id):
+            raise ValueError("O4_INTAKE_CLOSED: the person has closed this intake")
+        _check_fact(conn, case_id, fact)
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO intake_facts (intake_id, round, text, event_date, date_certainty, "
+                "source_ref, parties_json, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    intake_id,
+                    _current_round(conn, intake_id),
+                    fact["text"],
+                    fact["event_date"],
+                    fact["date_certainty"],
+                    fact["source_ref"],
+                    json.dumps(fact["parties"]),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+        fact_id = cursor.lastrowid
+        flags = _flags_for_fact(conn, intake_id, fact_id, 0.9)
+    finally:
+        conn.close()
+    return {"fact_id": fact_id, "flags": flags}
+
+
+# INST-O4-03: WEIGH_AGAINST_ALL_EARLIER_FACTS
+def compare_fact_with_earlier(db_path: str, intake_id: int, fact_id: int, repeat_ratio: float = 0.9) -> dict:
+    """Compare a stored fact with every earlier fact of its intake and flag matches.
+
+    Inputs: db_path, a UCLRCDE database file; intake_id; fact_id, a fact of that
+        intake; repeat_ratio, 0.5 to 1.0 (a starting value for a reviewer).
+        Texts are compared lower-cased with difflib.SequenceMatcher.
+    Outputs: {"fact_id", "compared_with": [every earlier fact ID], "flags":
+        [{"kind", "other_fact_id"}]}. REPEAT: ratio at or over repeat_ratio.
+        POSSIBLE_CONTRADICTION: equal at or over repeat_ratio once not, never and
+        no are removed, but only one text has such a word.
+        SAME_DATE_DIFFERENT_ACCOUNT: same exact event_date, a shared party and a
+        ratio under 0.5. Flags are for the person; no fact is ever changed.
+    Errors: O4_BAD_RATIO, O4_UNKNOWN_FACT.
+    """
+    if isinstance(repeat_ratio, bool) or not isinstance(repeat_ratio, (int, float)) or not 0.5 <= repeat_ratio <= 1.0:
+        raise ValueError("O4_BAD_RATIO: repeat_ratio must be from 0.5 to 1.0")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        _ensure_intake_tables(conn)
+        found = None
+        if _is_whole_number(intake_id) and _is_whole_number(fact_id):
+            found = conn.execute(
+                "SELECT 1 FROM intake_facts WHERE intake_id = ? AND fact_id = ?", (intake_id, fact_id)
+            ).fetchone()
+        if found is None:
+            raise ValueError(f"O4_UNKNOWN_FACT: no fact {fact_id!r} in intake {intake_id!r}")
+        compared = [
+            row[0]
+            for row in conn.execute(
+                "SELECT fact_id FROM intake_facts WHERE intake_id = ? AND fact_id < ? ORDER BY fact_id",
+                (intake_id, fact_id),
+            )
+        ]
+        flags = _flags_for_fact(conn, intake_id, fact_id, float(repeat_ratio))
+    finally:
+        conn.close()
+    return {"fact_id": fact_id, "compared_with": compared, "flags": flags}
+
+
+# INST-O4-04: END_OF_ROUND
+def end_intake_round(db_path: str, intake_id: int, person_answer: str) -> dict:
+    """Close the intake only on the person's own "that's all"; else start another round.
+
+    Inputs: db_path, a UCLRCDE database file; intake_id, an open intake;
+        person_answer, the person's reply to "Is that all, or is there more?".
+        It is lower-cased, curly apostrophes straightened, spaces and one final
+        full stop trimmed, then must equal exactly that's all, that is all,
+        nothing more or no more to close.
+    Outputs: {"status": "CLOSED"} after adding a row to table intake_closures; or
+        {"status": "OPEN", "round": <n + 1>, "closing_line"} after adding a row to
+        table intake_round_ends.
+    Errors: O4_BAD_ANSWER (not text), O4_UNKNOWN_INTAKE, O4_INTAKE_CLOSED.
+    """
+    if not isinstance(person_answer, str):
+        raise ValueError("O4_BAD_ANSWER: the answer must be text")
+    answer = person_answer.lower().replace("’", "'").replace("‘", "'").strip()
+    if answer.endswith("."):
+        answer = answer[:-1].strip()
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        _ensure_intake_tables(conn)
+        _intake_case(conn, intake_id)
+        if _intake_is_closed(conn, intake_id):
+            raise ValueError("O4_INTAKE_CLOSED: the person has closed this intake")
+        now = datetime.now(timezone.utc).isoformat()
+        if answer in _CLOSE_ANSWERS:
+            with conn:
+                conn.execute("INSERT INTO intake_closures (intake_id, closed_at) VALUES (?, ?)", (intake_id, now))
+            return {"status": "CLOSED"}
+        current = _current_round(conn, intake_id)
+        with conn:
+            conn.execute(
+                "INSERT INTO intake_round_ends (intake_id, round, ended_at) VALUES (?, ?, ?)",
+                (intake_id, current, now),
+            )
+    finally:
+        conn.close()
+    return {"status": "OPEN", "round": current + 1, "closing_line": _CLOSING_LINE}
+
+
+# INST-O4-05: NO_ANALYSIS_BEFORE_CLOSE
+def facts_ready_for_analysis(db_path: str, intake_id: int, weight: int = 30) -> dict:
+    """Turn the facts of a closed intake into FACT units; refuse while it is open.
+
+    Inputs: db_path, a UCLRCDE database file; intake_id, a closed intake; weight,
+        the tier 3 FACT weight (10 to 59; a reviewer sets it).
+    Outputs: {"units", "open_flags"}. One tier 3 FACT unit per fact in fact_id
+        order, made with make_unit, source_ref "intake <intake_id> fact
+        <fact_id>", text exactly as told. open_flags lists every O4-03 flag,
+        recomputed and not stored, as {"fact_id", "kind", "other_fact_id"}.
+    Errors: O4_UNKNOWN_INTAKE, O4_INTAKE_OPEN, plus the make_unit refusals.
+    """
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        _ensure_intake_tables(conn)
+        _intake_case(conn, intake_id)
+        if not _intake_is_closed(conn, intake_id):
+            raise ValueError("O4_INTAKE_OPEN: the person has not said that is all yet")
+        rows = conn.execute(
+            "SELECT fact_id, text FROM intake_facts WHERE intake_id = ? ORDER BY fact_id", (intake_id,)
+        ).fetchall()
+        units = [
+            make_unit("FACT", 3, weight, f"intake {intake_id} fact {fact_id}", text) for fact_id, text in rows
+        ]
+        open_flags = []
+        for fact_id, _text in rows:
+            for flag in _flags_for_fact(conn, intake_id, fact_id, 0.9):
+                open_flags.append({"fact_id": fact_id, **flag})
+    finally:
+        conn.close()
+    return {"units": units, "open_flags": open_flags}
