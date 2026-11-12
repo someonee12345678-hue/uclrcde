@@ -709,3 +709,430 @@ def check_reply_dates(reply_text: str, packet_text: str) -> dict:
         if _COUNT_WORDS.search(sentence) and _LINK_WORDS.search(sentence):
             flags.append({"kind": "COUNTED_DATE", "text": sentence.strip()})
     return {"status": "FLAGGED" if flags else "PASS", "flags": flags}
+
+
+# ---------------------------------------------------------------------------
+# Batch O3: reply checker. Canary: ORACLE = REPLY -> sieve
+# Software, not the AI, decides whether a reply may pass. Everything after the
+# "=== END OF ANALYSIS ===" line is ignored, including any self-check.
+# oracle.check_answer (the older JSON answer form) is not changed.
+# ---------------------------------------------------------------------------
+
+import json
+
+_END_LINE = "=== END OF ANALYSIS ==="
+_SECTION_TITLES = (
+    "Manifest Receipt",
+    "Controlling Authority & Facts (Tier 1 & Tier 2)",
+    "Subordinate Context (Tier 3)",
+    "Conflicts & Missing Proof",
+    "Hypothesis Test Result",
+)
+_HEADING = re.compile(r"^## (\d+)\.(?:\s|$)")
+_ACK_LINE = re.compile(r'^ACK (\S+) :: Tier=(-?\d+) :: Weight=(-?\d+) :: First6="(.*)"$')
+_QUOTE_SPAN = re.compile(r'"([^"]*)"')
+_CITATION_AFTER = re.compile(r"\s*\[([^\]]*)\]")
+_CONFLICT_MARKER = re.compile(r"\[CONFLICT:([^\]]*)\]")
+_CHECK_MARKER = re.compile(r"\[CHECK:([^\]]*)\]")
+_CHECK_TEXT = "[CHECK: missing from packet]"
+
+
+def _analysis_part(reply_text: str) -> tuple:
+    """Cut a reply at the end line, so later text (a self-check) is ignored.
+
+    Inputs: reply_text, the AI's whole reply.
+    Outputs: (analysis text before the end line, True when the end line exists).
+        With no end line the whole reply comes back with False.
+    Errors: none.
+    """
+    text = reply_text.replace("\r\n", "\n")
+    lines = text.split("\n")
+    for number, line in enumerate(lines):
+        if line.strip() == _END_LINE:
+            return "\n".join(lines[:number]), True
+    return text, False
+
+
+def _section_bodies(analysis: str) -> dict:
+    """Collect the text under each "## <n>." heading, without the title itself.
+
+    Inputs: analysis, reply text before the end line.
+    Outputs: dict of section number to its text. A repeated heading adds its
+        text to the same number, so every line is still checked.
+    Errors: none.
+    """
+    parts: dict = {}
+    current = None
+    for line in analysis.split("\n"):
+        found = _HEADING.match(line)
+        if found:
+            current = int(found.group(1))
+            prefix = f"## {current}. "
+            if 1 <= current <= 5 and line.startswith(prefix + _SECTION_TITLES[current - 1]):
+                rest = line[len(prefix) + len(_SECTION_TITLES[current - 1]):]
+            else:
+                rest = line[found.end():]
+            parts.setdefault(current, []).append(rest)
+        elif current is not None:
+            parts[current].append(line)
+    return {number: "\n".join(lines) for number, lines in parts.items()}
+
+
+def _split_sentences(text: str) -> list:
+    """Split text into sentences as in O2-05, but never inside a double-quoted span.
+
+    Inputs: text, one section's text.
+    Outputs: list of non-blank sentences. A split comes after ".", "!" or "?"
+        followed by whitespace, or at a line break; neither counts inside quotes.
+    Errors: none.
+    """
+    sentences: list = []
+    buffer: list = []
+    inside = False
+    for position, char in enumerate(text):
+        if char == '"':
+            inside = not inside
+        if char == "\n" and not inside:
+            sentences.append("".join(buffer))
+            buffer = []
+            continue
+        buffer.append(char)
+        if char in ".!?" and not inside and position + 1 < len(text) and text[position + 1].isspace():
+            sentences.append("".join(buffer))
+            buffer = []
+    sentences.append("".join(buffer))
+    return [sentence.strip() for sentence in sentences if sentence.strip()]
+
+
+def _read_citation(inner: str) -> tuple | None:
+    """Read the inside of [<ID>, <SOURCE_REF>, <TIER>, <WEIGHT>].
+
+    Inputs: inner, the text between the brackets.
+    Outputs: (id, source_ref, tier, weight) as text, or None when it has fewer
+        than four parts. ID is before the first ", ", WEIGHT after the last,
+        TIER before that, and SOURCE_REF is everything in between.
+    Errors: none.
+    """
+    inner = inner.strip()
+    if ", " not in inner:
+        return None
+    unit_id, rest = inner.split(", ", 1)
+    if ", " not in rest:
+        return None
+    rest, weight = rest.rsplit(", ", 1)
+    if ", " not in rest:
+        return None
+    source_ref, tier = rest.rsplit(", ", 1)
+    return unit_id.strip(), source_ref, tier.strip(), weight.strip()
+
+
+def _cited_quotes(text: str) -> list:
+    """Find each double-quoted text that is followed by a bracket citation.
+
+    Inputs: text, any text.
+    Outputs: list of (quote, text inside the bracket). A [CHECK: ...] or
+        [CONFLICT: ...] marker after a quote is not a citation.
+    Errors: none.
+    """
+    found: list = []
+    for span in _QUOTE_SPAN.finditer(text):
+        after = _CITATION_AFTER.match(text, span.end())
+        if after and not after.group(1).lstrip().startswith(("CHECK:", "CONFLICT:")):
+            found.append((span.group(1), after.group(1).strip()))
+    return found
+
+
+def _check_unit_list(units: object) -> None:
+    """Refuse anything that is not a non-empty O1-04 unit list.
+
+    Inputs: units, anything.
+    Outputs: None when the list is usable.
+    Errors: O3_BAD_UNITS.
+    """
+    if not isinstance(units, (list, tuple)) or not units:
+        raise ValueError("O3_BAD_UNITS: a non-empty list of units is needed")
+    for unit in units:
+        usable = isinstance(unit, dict) and all(
+            isinstance(unit.get(key), str) for key in ("id", "ladder", "source_ref", "verbatim_text", "first6")
+        )
+        usable = usable and bool(unit["id"].strip()) and unit["ladder"] in LADDER_TIERS
+        usable = usable and _is_whole_number(unit.get("tier")) and _is_whole_number(unit.get("weight"))
+        if not usable:
+            raise ValueError("O3_BAD_UNITS: each unit must be an O1-04 unit with an id")
+
+
+# INST-O3-01: STOP_REPLIES
+def check_stop_reply(reply_text: str, packet_text: str) -> dict:
+    """Make a cut packet demand the single word STOP, and nothing else pass.
+
+    Inputs: reply_text, the AI's reply; packet_text, the packet it was given.
+    Outputs: {"status": "STOP_CONFIRMED" | "REJECTED" | "CONTINUE", "reasons":
+        [{"reason", "id"}], "ids": the broken IDs}. A BROKEN packet with STOP on
+        reply line 1 is STOP_CONFIRMED; without it, REJECTED (MISSING_STOP, one
+        reason per ID). An OK packet with STOP is REJECTED (STOP_WITHOUT_CAUSE).
+    Errors: O3_BAD_TEXT (either argument not text, or the packet cannot be read).
+    """
+    if not isinstance(reply_text, str) or not isinstance(packet_text, str):
+        raise ValueError("O3_BAD_TEXT: both the reply and the packet must be text")
+    try:
+        packet = parse_unit_packet(packet_text)
+    except ValueError as error:
+        raise ValueError("O3_BAD_TEXT: the packet cannot be read") from error
+    stopped = reply_text.split("\n")[0].rstrip("\r") == "STOP"
+    if packet["status"] == "BROKEN":
+        ids = list(dict.fromkeys(problem["id"] for problem in packet["problems"]))
+        if stopped:
+            return {"status": "STOP_CONFIRMED", "reasons": [], "ids": ids}
+        return {
+            "status": "REJECTED",
+            "reasons": [{"reason": "MISSING_STOP", "id": unit_id} for unit_id in ids],
+            "ids": ids,
+        }
+    if stopped:
+        return {"status": "REJECTED", "reasons": [{"reason": "STOP_WITHOUT_CAUSE", "id": None}], "ids": []}
+    return {"status": "CONTINUE", "reasons": [], "ids": []}
+
+
+# INST-O3-02: MANIFEST_RECEIPT
+def check_manifest_receipt(reply_text: str, units: list) -> dict:
+    """Prove the AI saw every unit whole: one exact ACK line per unit.
+
+    Inputs: reply_text, the AI's reply; units, the O1-04 unit list.
+    Outputs: {"status": "PASS" | "REJECTED", "reasons": [{"reason", "id"}]}.
+        Reasons: MISSING_HEADER (line 1 is not "## 1. Manifest Receipt"),
+        COUNT_MISMATCH, UNKNOWN_ID (also for an ACK line that cannot be read),
+        DUPLICATE_ACK, TIER_MISMATCH, WEIGHT_MISMATCH, FIRST6_MISMATCH.
+    Errors: O3_BAD_TEXT, O3_BAD_UNITS.
+    """
+    if not isinstance(reply_text, str):
+        raise ValueError("O3_BAD_TEXT: the reply must be text")
+    _check_unit_list(units)
+    by_id = {unit["id"]: unit for unit in units}
+    analysis, _ = _analysis_part(reply_text)
+    lines = analysis.split("\n")
+    reasons: list = []
+    if lines[0].rstrip() != "## 1. Manifest Receipt":
+        reasons.append({"reason": "MISSING_HEADER", "id": None})
+    seen: set = set()
+    count = 0
+    for line in lines:
+        if line.startswith("## 2."):
+            break
+        if not line.startswith("ACK "):
+            continue
+        count += 1
+        read = _ACK_LINE.match(line.rstrip())
+        if read is None:
+            reasons.append({"reason": "UNKNOWN_ID", "id": None})
+            continue
+        unit_id = read.group(1)
+        if unit_id in seen:
+            reasons.append({"reason": "DUPLICATE_ACK", "id": unit_id})
+            continue
+        seen.add(unit_id)
+        unit = by_id.get(unit_id)
+        if unit is None:
+            reasons.append({"reason": "UNKNOWN_ID", "id": unit_id})
+            continue
+        if int(read.group(2)) != unit["tier"]:
+            reasons.append({"reason": "TIER_MISMATCH", "id": unit_id})
+        if int(read.group(3)) != unit["weight"]:
+            reasons.append({"reason": "WEIGHT_MISMATCH", "id": unit_id})
+        if read.group(4) != unit["first6"]:
+            reasons.append({"reason": "FIRST6_MISMATCH", "id": unit_id})
+    if count != len(units):
+        reasons.append({"reason": "COUNT_MISMATCH", "id": None})
+    return {"status": "REJECTED" if reasons else "PASS", "reasons": reasons}
+
+
+# INST-O3-03: EVERY_QUOTE_AN_EXACT_COPY
+def check_reply_quotes(reply_text: str, units: list) -> dict:
+    """Catch any quote that is not an exact copy, and any sentence with no quote.
+
+    Inputs: reply_text, the AI's reply; units, the O1-04 unit list.
+    Outputs: {"status": "PASS" | "REJECTED", "reasons": [...]}. In sections 2, 3
+        and 5, each quote followed by [<ID>, <SOURCE_REF>, <TIER>, <WEIGHT>]
+        must name a real unit with matching fields (CITE_MISMATCH, with the ID)
+        and pass sources.verify_quote_in_passage against that unit
+        (QUOTE_NOT_EXACT, with the ID). Each sentence in sections 2 and 3 needs
+        a cited quote or [CHECK: missing from packet] (NO_QUOTE, with the
+        sentence as "text"); "None applicable." is allowed in section 3.
+    Errors: O3_BAD_TEXT, O3_BAD_UNITS.
+    """
+    if not isinstance(reply_text, str):
+        raise ValueError("O3_BAD_TEXT: the reply must be text")
+    _check_unit_list(units)
+    by_id = {unit["id"]: unit for unit in units}
+    analysis, _ = _analysis_part(reply_text)
+    bodies = _section_bodies(analysis)
+    reasons: list = []
+    for number in (2, 3, 5):
+        for quote, inner in _cited_quotes(bodies.get(number, "")):
+            cite = _read_citation(inner)
+            unit = by_id.get(cite[0]) if cite else None
+            if (
+                cite is None
+                or unit is None
+                or cite[1] != unit["source_ref"]
+                or cite[2] != str(unit["tier"])
+                or cite[3] != str(unit["weight"])
+            ):
+                reasons.append({"reason": "CITE_MISMATCH", "id": cite[0] if cite else None})
+            if unit is None:
+                continue
+            try:
+                exact = sources.verify_quote_in_passage(quote, unit["verbatim_text"])["verified"]
+            except ValueError:
+                exact = False
+            if not exact:
+                reasons.append({"reason": "QUOTE_NOT_EXACT", "id": unit["id"]})
+    for number in (2, 3):
+        for sentence in _split_sentences(bodies.get(number, "")):
+            if number == 3 and sentence.strip('"').rstrip(".").strip('"') == "None applicable":
+                continue
+            if _cited_quotes(sentence) or _CHECK_TEXT in sentence:
+                continue
+            reasons.append({"reason": "NO_QUOTE", "text": sentence})
+    return {"status": "REJECTED" if reasons else "PASS", "reasons": reasons}
+
+
+# INST-O3-04: MARKERS_AND_SECTIONS
+def check_reply_markers(reply_text: str, units: list, packet_text: str) -> dict:
+    """Check headings, conflict and gap markers, and forbidden content.
+
+    Inputs: reply_text, the AI's reply; units, the O1-04 unit list; packet_text.
+    Outputs: {"status": "PASS" | "REJECTED", "reasons": [...]}. Reasons:
+        MISSING_END_LINE; MISSING_SECTION and SECTION_ORDER (headings 1 to 5 once
+        each, in order, with the O1 titles); BAD_CONFLICT (a [CONFLICT: ...] that
+        is not two different existing IDs on one ladder and tier, including two
+        existing units of the same ladder but different tiers) and
+        CROSS_LADDER_CONFLICT (one LAW and one FACT unit); BAD_CHECK_MARKER (not
+        exactly [CHECK: missing from packet]); PREDICTION; COUNTED_DATE and
+        DATE_NOT_IN_PACKET from check_reply_dates.
+    Errors: O3_BAD_TEXT, O3_BAD_UNITS.
+    """
+    if not isinstance(reply_text, str) or not isinstance(packet_text, str):
+        raise ValueError("O3_BAD_TEXT: both the reply and the packet must be text")
+    _check_unit_list(units)
+    by_id = {unit["id"]: unit for unit in units}
+    analysis, has_end = _analysis_part(reply_text)
+    reasons: list = []
+    if not has_end:
+        reasons.append({"reason": "MISSING_END_LINE", "text": _END_LINE})
+    headings: list = []
+    for line in analysis.split("\n"):
+        found = _HEADING.match(line)
+        if found:
+            number = int(found.group(1))
+            if 1 <= number <= 5 and line.startswith(f"## {number}. {_SECTION_TITLES[number - 1]}"):
+                headings.append(number)
+    for number in range(1, 6):
+        if number not in headings:
+            reasons.append({"reason": "MISSING_SECTION", "text": f"## {number}. {_SECTION_TITLES[number - 1]}"})
+    if headings != sorted(set(headings)):
+        reasons.append({"reason": "SECTION_ORDER", "text": "headings must appear once each, in order"})
+    for marker in _CONFLICT_MARKER.finditer(analysis):
+        named = re.fullmatch(r"\s*(\S+) vs (\S+)\s*", marker.group(1))
+        first = by_id.get(named.group(1)) if named else None
+        second = by_id.get(named.group(2)) if named else None
+        if first is None or second is None or first["id"] == second["id"]:
+            reasons.append({"reason": "BAD_CONFLICT", "text": marker.group(0)})
+        elif first["ladder"] != second["ladder"]:
+            reasons.append({"reason": "CROSS_LADDER_CONFLICT", "text": marker.group(0)})
+        elif first["tier"] != second["tier"]:
+            reasons.append({"reason": "BAD_CONFLICT", "text": marker.group(0)})
+    for marker in _CHECK_MARKER.finditer(analysis):
+        if marker.group(0) != _CHECK_TEXT:
+            reasons.append({"reason": "BAD_CHECK_MARKER", "text": marker.group(0)})
+    if oracle.is_prediction_request(analysis):
+        reasons.append({"reason": "PREDICTION", "text": "the reply predicts an outcome"})
+    for flag in check_reply_dates(analysis, packet_text)["flags"]:
+        reasons.append({"reason": flag["kind"], "text": flag["text"]})
+    return {"status": "REJECTED" if reasons else "PASS", "reasons": reasons}
+
+
+def _ensure_reply_checks(conn: sqlite3.Connection) -> None:
+    """Create the add-only oracle_reply_checks table when it is not there yet.
+
+    Inputs: conn, an open UCLRCDE database connection.
+    Outputs: None.
+    Errors: sqlite3 errors pass through.
+    """
+    with conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS oracle_reply_checks ("
+            "packet_sha256 TEXT NOT NULL, reply_sha256 TEXT NOT NULL, status TEXT NOT NULL, "
+            "reasons_json TEXT NOT NULL, checked_at TEXT NOT NULL)"
+        )
+
+
+# INST-O3-05: CHECK_THE_WHOLE_REPLY
+def check_oracle_reply(db_path: str, packet: dict, reply_text: str) -> dict:
+    """Run every reply check, log the result, and say whether the reply may pass.
+
+    Inputs: db_path, a UCLRCDE database file; packet, the build_unit_packet
+        result; reply_text, the AI's reply.
+    Outputs: {"status", "reasons", "notice"}. STOP_CONFIRMED or REJECTED from
+        O3-01 end the checking there (STOP_CONFIRMED means the AI rightly refused
+        a cut packet; it is never ACCEPTED). Otherwise O3-02, O3-03 and O3-04
+        all run, each reason tagged with its "check", and the status is
+        ACCEPTED only when all pass, else REJECTED. One row goes into table
+        oracle_reply_checks (packet_sha256, reply_sha256, status, reasons_json,
+        checked_at): fingerprints and reason codes only, never any reply text.
+    Errors: O3_BAD_PACKET (wrong shape, units that do not match the packet text,
+        or a packet_sha256 that does not match its text), O3_BAD_TEXT.
+    """
+    if not isinstance(reply_text, str):
+        raise ValueError("O3_BAD_TEXT: the reply must be text")
+    if (
+        not isinstance(packet, dict)
+        or not isinstance(packet.get("packet_text"), str)
+        or not isinstance(packet.get("packet_sha256"), str)
+    ):
+        raise ValueError("O3_BAD_PACKET: the packet must be the O1-04 result")
+    packet_text = packet["packet_text"]
+    packet_sha = hashlib.sha256(packet_text.encode("utf-8")).hexdigest()
+    if packet_sha != packet["packet_sha256"]:
+        raise ValueError("O3_BAD_PACKET: the packet text does not match its fingerprint")
+    try:
+        _check_unit_list(packet.get("units"))
+    except ValueError as error:
+        raise ValueError("O3_BAD_PACKET: the packet has no usable units") from error
+    units = packet["units"]
+    parsed = parse_unit_packet(packet_text)
+    keys = ("id", "ladder", "tier", "weight", "source_ref", "verbatim_text", "first6")
+    if parsed["status"] == "OK" and [{k: u[k] for k in keys} for u in parsed["units"]] != [
+        {k: u[k] for k in keys} for u in units
+    ]:
+        raise ValueError("O3_BAD_PACKET: the units do not match the packet text")
+    stop = check_stop_reply(reply_text, packet_text)
+    reasons: list = [{**reason, "check": "O3-01"} for reason in stop["reasons"]]
+    if stop["status"] in ("STOP_CONFIRMED", "REJECTED"):
+        status = stop["status"]
+    else:
+        for name, result in (
+            ("O3-02", check_manifest_receipt(reply_text, units)),
+            ("O3-03", check_reply_quotes(reply_text, units)),
+            ("O3-04", check_reply_markers(reply_text, units, packet_text)),
+        ):
+            reasons.extend({**reason, "check": name} for reason in result["reasons"])
+        status = "REJECTED" if reasons else "ACCEPTED"
+    stored = [{key: reason[key] for key in ("check", "reason", "id") if key in reason} for reason in reasons]
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        _ensure_reply_checks(conn)
+        with conn:
+            conn.execute(
+                "INSERT INTO oracle_reply_checks (packet_sha256, reply_sha256, status, reasons_json, checked_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    packet_sha,
+                    hashlib.sha256(reply_text.encode("utf-8")).hexdigest(),
+                    status,
+                    json.dumps(stored),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+    finally:
+        conn.close()
+    return {"status": status, "reasons": reasons, "notice": core.LEGAL_INFORMATION_NOTICE}
