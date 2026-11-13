@@ -926,5 +926,183 @@ class UclrcdeBatchO4Tests(unittest.TestCase):
         self.assertNotIn("UPDATE INTAKE_", source.upper())
 
 
+import uclrcde_evidence as evidence  # noqa: E402
+
+HIERARCHY_JSON = (
+    '{"source_url": "https://example.com/made-up-ladder", "entered_by": "Jane Roe", '
+    '"higher": {"BCSC": ["BCCA"], "BCCA": ["SCC"]}}'
+)
+
+
+class UclrcdeBatchO5Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: ORACLE = CASE_LAW -> sentinel")
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="uclrcde_o5_")
+        self.db = Path(self.temp.name) / "state" / "synthetic.db"
+        core.init_uclrcde_db_and_register_matter(
+            self.db, MATTER, "Jane Roe v. John Doe (made-up)", "BC", "Supreme Court", "APPLICANT"
+        )
+        self.docs = {
+            "A2AJ:2020 BCCA 11": "1. A made-up tenant may keep a made-up pet.\n\n2. A made-up landlord may not refuse.\n",
+            "A2AJ:2019 BCSC 22": "1. A made-up deposit is returned in 15 days.\n",
+            "A2AJ:2021 SCC 5": "1. The made-up court says the 2020 BCCA 11 rule is overruled.\n",
+            "A2AJ:2022 BCSC 9": "1. The made-up trial court says the 2019 BCSC 22 rule is overruled.\n",
+            "A2AJ:no citation here": "1. A made-up note.\n",
+        }
+        for doc_id, text in self.docs.items():
+            core.ingest_and_lock_legal_source_document(self.db, MATTER, doc_id, "Made-up case", text, "PUBLIC_LAW")
+        self.hierarchy = engine.load_court_hierarchy(HIERARCHY_JSON)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def link(self, from_doc: str, to_ref: str, quote: str, link_type: str = "overrules") -> None:
+        """Record one made-up overruling link.
+
+        Inputs: from_doc, to_ref, quote, link_type.
+        Outputs: None.
+        Errors: none.
+        """
+        evidence.create_evidence_map_link(
+            self.db,
+            {"matter_id": MATTER, "from_doc_id": from_doc, "to_ref": to_ref, "link_type": link_type,
+             "pinpoint": "para 1", "basis_quote": quote},
+        )
+
+    def assert_refused(self, code: str, call) -> None:
+        """Check that a call raises ValueError starting with a code.
+
+        Inputs: code, call (a function with no arguments).
+        Outputs: None.
+        Errors: fails the test when the refusal is wrong.
+        """
+        with self.assertRaises(ValueError) as caught:
+            call()
+        self.assertTrue(str(caught.exception).startswith(code), str(caught.exception))
+
+    def rows(self, sql: str) -> list:
+        """Run a read query on the test database.
+
+        Inputs: sql, a SELECT statement.
+        Outputs: the rows.
+        Errors: none.
+        """
+        conn = core.open_uclrcde_db(self.db)
+        try:
+            return conn.execute(sql).fetchall()
+        finally:
+            conn.close()
+
+    def test_o5_01_chains_give_all_higher_courts(self):
+        self.assertEqual(self.hierarchy["higher_all"]["BCSC"], ["BCCA", "SCC"])
+        self.assertEqual(self.hierarchy["higher_all"]["BCCA"], ["SCC"])
+        self.assertEqual(self.hierarchy["higher_all"]["SCC"], [])
+        self.assertEqual(self.hierarchy["entered_by"], "Jane Roe")
+        self.assertEqual(self.hierarchy["source_url"], "https://example.com/made-up-ladder")
+
+    def test_o5_01_refuses_cycle(self):
+        cycle = '{"source_url": "https://example.com/x", "entered_by": "Jane Roe", "higher": {"BCSC": ["BCCA"], "BCCA": ["BCSC"]}}'
+        self.assert_refused("O5_CYCLE", lambda: engine.load_court_hierarchy(cycle))
+        self.assert_refused("O5_BAD_HIERARCHY", lambda: engine.load_court_hierarchy("{not json"))
+        self.assert_refused("O5_BAD_HIERARCHY", lambda: engine.load_court_hierarchy('{"entered_by": "Jane Roe", "higher": {}}'))
+        self.assert_refused("O5_BAD_HIERARCHY", lambda: engine.load_court_hierarchy(HIERARCHY_JSON.replace("https", "http")))
+        self.assert_refused("O5_UNKNOWN_COURT", lambda: engine.load_court_hierarchy(HIERARCHY_JSON.replace("SCC", "ZZZZ")))
+
+    def test_o5_02_locked_case_is_found(self):
+        found = engine.find_case_in_library(self.db, "2020 BCCA 11")
+        self.assertEqual(found["status"], "FOUND")
+        self.assertEqual((found["normalized"], found["court"], found["year"], found["number"]), ("2020 BCCA 11", "BCCA", 2020, 11))
+        self.assertEqual(found["citation"], "2020 BCCA 11")
+
+    def test_o5_02_case_not_in_library_is_not_found(self):
+        self.assertEqual(engine.find_case_in_library(self.db, "2018 BCCA 99")["status"], "NOT_IN_LIBRARY")
+        self.assertEqual(engine.find_case_in_library(self.db, "2020 ZZZZ 11")["status"], "MALFORMED")
+        self.assertEqual(engine.find_case_in_library(self.db, "no citation")["status"], "MALFORMED")
+        self.assert_refused("O5_BAD_CITATION", lambda: engine.find_case_in_library(self.db, "   "))
+        self.assert_refused("O5_BAD_CITATION", lambda: engine.find_case_in_library(self.db, "2020 BCCA 11 and 2019 BCSC 22"))
+
+    def test_o5_03_overruled_by_higher_court(self):
+        self.link("A2AJ:2021 SCC 5", "2020 BCCA 11", "2020 BCCA 11 rule is overruled")
+        result = engine.check_case_not_overruled(self.db, MATTER, "2020 BCCA 11", self.hierarchy)
+        self.assertEqual(result["status"], "OVERRULED")
+        self.assertEqual(result["overruling"], [{"from_doc_id": "A2AJ:2021 SCC 5", "court": "SCC", "link_type": "overrules"}])
+        self.assertEqual(result["higher_courts_checked"], ["SCC"])
+        clean = engine.check_case_not_overruled(self.db, MATTER, "2019 BCSC 22", self.hierarchy)
+        self.assertEqual(clean["status"], "NO_OVERRULING_RECORDED")
+        self.assertEqual(clean["overruling"], [])
+
+    def test_o5_03_unreadable_court_needs_person(self):
+        self.link("A2AJ:no citation here", "2020 BCCA 11", "A made-up note")
+        result = engine.check_case_not_overruled(self.db, MATTER, "2020 BCCA 11", self.hierarchy)
+        self.assertEqual(result["status"], "NEEDS_PERSON")
+        self.assertIsNone(result["overruling"][0]["court"])
+        self.link("A2AJ:2022 BCSC 9", "2019 BCSC 22", "2019 BCSC 22 rule is overruled", "reverses")
+        lower = engine.check_case_not_overruled(self.db, MATTER, "2020 BCCA 11", self.hierarchy)
+        self.assertEqual(lower["status"], "NEEDS_PERSON")
+        same_court = engine.check_case_not_overruled(self.db, MATTER, "2019 BCSC 22", self.hierarchy)
+        self.assertEqual(same_court["status"], "NEEDS_PERSON")
+        self.assert_refused("O5_UNKNOWN_MATTER", lambda: engine.check_case_not_overruled(self.db, "NOPE", "2020 BCCA 11", self.hierarchy))
+        self.assert_refused("O5_BAD_HIERARCHY", lambda: engine.check_case_not_overruled(self.db, MATTER, "2020 BCCA 11", {"higher_all": {}}))
+
+    def test_o5_04_receipt_has_number_and_date(self):
+        found = engine.find_case_in_library(self.db, "2020 BCCA 11")
+        checked = engine.check_case_not_overruled(self.db, MATTER, "2020 BCCA 11", self.hierarchy)
+        first = engine.record_case_law_receipt(self.db, found, checked, "Jane Roe", "2026-11-13")
+        second = engine.record_case_law_receipt(self.db, found, checked, "Jane Roe", "2026-11-14")
+        self.assertEqual((first["receipt_id"], second["receipt_id"]), (1, 2))
+        self.assertEqual((first["library_status"], first["overruled_status"]), ("FOUND", "NO_OVERRULING_RECORDED"))
+        self.assertEqual(first["checked_on"], "2026-11-13")
+        self.assertEqual(first["court"], "BCCA")
+        self.assertEqual(self.rows("SELECT citation, checked_by, higher_courts_json FROM case_law_receipts WHERE receipt_id = 1"),
+                         [("2020 BCCA 11", "Jane Roe", '["SCC"]')])
+
+    def test_o5_04_refuses_mismatched_citations(self):
+        found = engine.find_case_in_library(self.db, "2020 BCCA 11")
+        other = engine.check_case_not_overruled(self.db, MATTER, "2019 BCSC 22", self.hierarchy)
+        self.assert_refused("O5_BAD_RESULT", lambda: engine.record_case_law_receipt(self.db, found, other, "Jane Roe", "2026-11-13"))
+        self.assert_refused("O5_BAD_RESULT", lambda: engine.record_case_law_receipt(self.db, {}, other, "Jane Roe", "2026-11-13"))
+        checked = engine.check_case_not_overruled(self.db, MATTER, "2020 BCCA 11", self.hierarchy)
+        self.assert_refused("O5_BAD_DATE", lambda: engine.record_case_law_receipt(self.db, found, checked, "Jane Roe", "2026-02-30"))
+        self.assert_refused("O5_BAD_DATE", lambda: engine.record_case_law_receipt(self.db, found, checked, "Jane Roe", "13/11/2026"))
+        self.assert_refused("O5_BAD_FIELD", lambda: engine.record_case_law_receipt(self.db, found, checked, "  ", "2026-11-13"))
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM case_law_receipts") if self.rows("SELECT name FROM sqlite_master WHERE name = 'case_law_receipts'") else [(0,)], [(0,)])
+
+    def test_o5_05_only_checked_cases_become_units(self):
+        cases = [
+            {"citation": "2020 BCCA 11", "doc_id": "A2AJ:2020 BCCA 11", "paragraphs": [1, 2], "weight": 95},
+            {"citation": "2019 BCSC 22", "doc_id": "A2AJ:2019 BCSC 22", "paragraphs": [1], "weight": 40},
+        ]
+        result = engine.admit_case_law_units(self.db, MATTER, cases, self.hierarchy, "BCSC", "Jane Roe", "2026-11-13")
+        self.assertEqual(result["admitted"], ["2020 BCCA 11", "2019 BCSC 22"])
+        self.assertEqual(result["kept_out"], [])
+        self.assertEqual([(u["tier"], u["weight"], u["ladder"]) for u in result["units"]], [(1, 95, "LAW"), (1, 95, "LAW"), (3, 40, "LAW")])
+        self.assertEqual(result["units"][0]["source_ref"], "A2AJ:2020 BCCA 11 para 1")
+        self.assertEqual(len(result["receipts"]), 2)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM case_law_receipts"), [(2,)])
+        engine.build_unit_packet(result["units"], QUESTION)
+
+    def test_o5_05_overruled_and_missing_cases_kept_out(self):
+        self.link("A2AJ:2021 SCC 5", "2020 BCCA 11", "2020 BCCA 11 rule is overruled")
+        cases = [
+            {"citation": "2020 BCCA 11", "doc_id": "A2AJ:2020 BCCA 11", "paragraphs": [1], "weight": 95},
+            {"citation": "2018 BCCA 99", "doc_id": "A2AJ:2018 BCCA 99", "paragraphs": [1], "weight": 95},
+            {"citation": "2019 BCSC 22", "doc_id": "A2AJ:2019 BCSC 22", "paragraphs": [1], "weight": 40},
+        ]
+        result = engine.admit_case_law_units(self.db, MATTER, cases, self.hierarchy, "BCCA", "Jane Roe", "2026-11-13")
+        self.assertEqual(result["admitted"], ["2019 BCSC 22"])
+        self.assertEqual(result["kept_out"], [
+            {"citation": "2020 BCCA 11", "reason": "OVERRULED"},
+            {"citation": "2018 BCCA 99", "reason": "NOT_IN_LIBRARY"},
+        ])
+        self.assertEqual([u["tier"] for u in result["units"]], [3])
+        self.assertEqual(len(result["receipts"]), 3)
+        self.assert_refused("O5_BAD_CASES", lambda: engine.admit_case_law_units(self.db, MATTER, [], self.hierarchy, "BCSC", "Jane Roe", "2026-11-13"))
+        self.assert_refused("O5_BAD_CASES", lambda: engine.admit_case_law_units(self.db, MATTER, [{"citation": "2020 BCCA 11"}], self.hierarchy, "BCSC", "Jane Roe", "2026-11-13"))
+        self.assert_refused("O5_UNKNOWN_COURT", lambda: engine.admit_case_law_units(self.db, MATTER, cases, self.hierarchy, "ZZZZ", "Jane Roe", "2026-11-13"))
+
+
 if __name__ == "__main__":
     unittest.main()
