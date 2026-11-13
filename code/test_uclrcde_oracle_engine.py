@@ -1104,5 +1104,247 @@ class UclrcdeBatchO5Tests(unittest.TestCase):
         self.assert_refused("O5_UNKNOWN_COURT", lambda: engine.admit_case_law_units(self.db, MATTER, cases, self.hierarchy, "ZZZZ", "Jane Roe", "2026-11-13"))
 
 
+class UclrcdeBatchO6Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: ORACLE = FRESH -> courier")
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="uclrcde_o6_")
+        self.db = Path(self.temp.name) / "state" / "synthetic.db"
+        core.init_uclrcde_db_and_register_matter(
+            self.db, MATTER, "Jane Roe v. John Doe (made-up)", "BC", "Supreme Court", "APPLICANT"
+        )
+        self.law = [law_unit(95), engine.make_unit("LAW", 1, 92, "RULE-SYNTH-2 s 4", "The made-up tenant may only pay by cheque.")]
+        self.case = [engine.make_unit("LAW", 3, 40, "A2AJ:2019 BCSC 22 para 1", "A made-up deposit is returned in 15 days.")]
+        self.facts = [fact_unit(70)]
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def assert_refused(self, code: str, call) -> None:
+        """Check that a call raises ValueError starting with a code.
+
+        Inputs: code, call (a function with no arguments).
+        Outputs: None.
+        Errors: assertion failure.
+        """
+        with self.assertRaises(ValueError) as caught:
+            call()
+        self.assertTrue(str(caught.exception).startswith(code), str(caught.exception))
+
+    def rows(self, sql: str) -> list:
+        """Run a read query on the test database.
+
+        Inputs: sql, a SELECT statement.
+        Outputs: the rows.
+        Errors: none.
+        """
+        conn = core.open_uclrcde_db(self.db)
+        try:
+            return conn.execute(sql).fetchall()
+        finally:
+            conn.close()
+
+    def new_run(self, with_facts: bool = True, question: str = QUESTION) -> dict:
+        """Start a run for the made-up matter.
+
+        Inputs: with_facts, whether the packet holds a FACT unit; question.
+        Outputs: the new_question_packet result.
+        Errors: none.
+        """
+        return engine.new_question_packet(
+            self.db, MATTER, question, self.law, self.facts if with_facts else [], self.case
+        )
+
+    def reply_for(self, packet: dict) -> str:
+        """Write a reply that follows every rule, quoting the first LAW unit.
+
+        Inputs: packet, a packet dict.
+        Outputs: the reply text.
+        Errors: none.
+        """
+        units = packet["units"]
+        first = units[0]
+        cite = f"[{first['id']}, {first['source_ref']}, {first['tier']}, {first['weight']}]"
+        acks = "\n".join(
+            f'ACK {u["id"]} :: Tier={u["tier"]} :: Weight={u["weight"]} :: First6="{u["first6"]}"' for u in units
+        )
+        return (
+            "## 1. Manifest Receipt\n"
+            f"{acks}\n"
+            "## 2. Controlling Authority & Facts (Tier 1 & Tier 2)\n"
+            f'The rule says "{first["verbatim_text"]}" {cite}.\n'
+            "## 3. Subordinate Context (Tier 3)\n"
+            "None applicable.\n"
+            "## 4. Conflicts & Missing Proof\n"
+            "[CHECK: missing from packet]\n"
+            "## 5. Hypothesis Test Result\n"
+            f'The rule says "{first["verbatim_text"]}" {cite}.\n'
+            "=== END OF ANALYSIS ==="
+        )
+
+    def test_o6_01_defaults_to_no_ai(self):
+        self.assertEqual(
+            engine.load_oracle_runner_settings("{}"),
+            {"route": "no_ai", "local_model_is_on_device": False, "sends_off_device": False},
+        )
+        local = engine.load_oracle_runner_settings('{"route": "local_model", "local_model_is_on_device": true}')
+        self.assertEqual(local["route"], "local_model")
+        self.assertFalse(local["sends_off_device"])
+        paste = engine.load_oracle_runner_settings('{"route": "own_account_paste"}')
+        self.assertTrue(paste["sends_off_device"])
+
+    def test_o6_01_refuses_off_device_local_model(self):
+        self.assert_refused("O6_LOCAL_NOT_ON_DEVICE", lambda: engine.load_oracle_runner_settings('{"route": "local_model"}'))
+        self.assert_refused(
+            "O6_LOCAL_NOT_ON_DEVICE",
+            lambda: engine.load_oracle_runner_settings('{"route": "local_model", "local_model_is_on_device": false}'),
+        )
+        for bad in ("not json", "[]", '{"route": "some_company"}', '{"model": "x"}', '{"local_model_is_on_device": "yes"}', '{"route": 5}', None):
+            self.assert_refused("O6_BAD_SETTINGS", lambda bad=bad: engine.load_oracle_runner_settings(bad))
+
+    def test_o6_02_each_question_gets_its_own_packet(self):
+        first = self.new_run()
+        self.assertEqual(engine.accept_reply_for_run(self.db, first["run_id"], self.reply_for(first["packet"]))["status"], "ACCEPTED")
+        second = self.new_run(question="Was the made-up notice given?")
+        self.assertNotEqual(first["run_id"], second["run_id"])
+        self.assertEqual(first["packet"]["packet_text"].count("[UNIT]\nID: "), 4)
+        fresh = engine.build_unit_packet(self.law + self.case + self.facts, "Was the made-up notice given?")
+        self.assertEqual(second["packet"]["packet_text"], fresh["packet_text"])
+        self.assertNotIn("None applicable.", second["packet"]["packet_text"].split("CONTEXT PACKET")[1])
+        self.assertNotIn("ACK U-", second["packet"]["packet_text"].split("CONTEXT PACKET")[1])
+        self.assertIn("Was the made-up notice given?", second["packet"]["packet_text"])
+        rows = self.rows("SELECT run_id, case_id, packet_sha256, has_fact_units FROM oracle_runs ORDER BY run_id")
+        self.assertEqual(rows[0], (first["run_id"], MATTER, first["packet"]["packet_sha256"], 1))
+        self.assertEqual(len(rows), 2)
+        law_only = self.new_run(with_facts=False)
+        self.assertEqual(self.rows(f"SELECT has_fact_units FROM oracle_runs WHERE run_id = {law_only['run_id']}"), [(0,)])
+
+    def test_o6_02_refuses_unknown_case(self):
+        self.assert_refused(
+            "O6_UNKNOWN_CASE",
+            lambda: engine.new_question_packet(self.db, "MATTER-SYNTH-9999", QUESTION, self.law, [], []),
+        )
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM sqlite_master WHERE name = 'oracle_runs'"), [(0,)])
+        self.assert_refused("O1_NO_UNITS", lambda: engine.new_question_packet(self.db, MATTER, QUESTION, [], [], []))
+        self.assert_refused("O1_BAD_QUESTION", lambda: engine.new_question_packet(self.db, MATTER, " ", self.law, [], []))
+        self.assert_refused("O1_BAD_UNITS", lambda: engine.new_question_packet(self.db, MATTER, QUESTION, None, [], []))
+
+    def test_o6_03_no_ai_and_stub_local_model(self):
+        run = self.new_run()
+        no_ai = engine.run_packet_by_role(self.db, run["run_id"], engine.load_oracle_runner_settings("{}"))
+        self.assertEqual(no_ai, {"status": "PACKET_ONLY", "packet_text": run["packet"]["packet_text"]})
+        local = engine.load_oracle_runner_settings('{"route": "local_model", "local_model_is_on_device": true}')
+        seen: list = []
+
+        def stub(text: str) -> str:
+            seen.append(text)
+            return "STUB REPLY"
+
+        got = engine.run_packet_by_role(self.db, run["run_id"], local, local_model_fn=stub)
+        self.assertEqual(got, {"status": "REPLY_READY", "reply_text": "STUB REPLY"})
+        self.assertEqual(seen, [run["packet"]["packet_text"]])
+        law_only = self.new_run(with_facts=False)
+        paste = engine.load_oracle_runner_settings('{"route": "own_account_paste"}')
+        self.assertEqual(engine.run_packet_by_role(self.db, law_only["run_id"], paste), {"status": "NEEDS_APPROVAL"})
+        self.assertEqual(
+            engine.run_packet_by_role(self.db, law_only["run_id"], paste, approved_by_person=True),
+            {"status": "PASTE_READY", "packet_text": law_only["packet"]["packet_text"]},
+        )
+
+    def test_o6_03_case_packet_never_offered_for_paste(self):
+        run = self.new_run()
+        paste = engine.load_oracle_runner_settings('{"route": "own_account_paste"}')
+        for approved in (False, True):
+            got = engine.run_packet_by_role(self.db, run["run_id"], paste, approved_by_person=approved)
+            self.assertEqual(got, {"status": "CASE_FILE_STAYS"})
+        self.assert_refused("O6_UNKNOWN_RUN", lambda: engine.run_packet_by_role(self.db, 999, paste))
+        self.assert_refused("O6_UNKNOWN_RUN", lambda: engine.run_packet_by_role(self.db, "1", paste))
+        local = engine.load_oracle_runner_settings('{"route": "local_model", "local_model_is_on_device": true}')
+        self.assert_refused("O6_NO_MODEL_FN", lambda: engine.run_packet_by_role(self.db, run["run_id"], local))
+        self.assert_refused("O6_BAD_SETTINGS", lambda: engine.run_packet_by_role(self.db, run["run_id"], {"route": "x"}))
+        self.assert_refused("O6_BAD_SETTINGS", lambda: engine.run_packet_by_role(self.db, run["run_id"], None))
+        off_device = {"route": "local_model", "local_model_is_on_device": False, "sends_off_device": False}
+        self.assert_refused("O6_BAD_SETTINGS", lambda: engine.run_packet_by_role(self.db, run["run_id"], off_device, local_model_fn=str))
+        source = Path(engine.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        runner = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "run_packet_by_role")
+        names = {n.id for n in ast.walk(runner) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(runner) if isinstance(n, ast.Attribute)}
+        self.assertFalse(names & {"socket", "urllib", "http", "requests", "urlopen"})
+
+    def test_o6_04_reply_checked_and_run_closed(self):
+        run = self.new_run()
+        reply = self.reply_for(run["packet"])
+        got = engine.accept_reply_for_run(self.db, run["run_id"], reply)
+        self.assertEqual(got["status"], "ACCEPTED")
+        self.assertEqual(got["run_id"], run["run_id"])
+        self.assertEqual(got["reasons"], [])
+        stored = self.rows("SELECT run_id, reply_sha256, status, reasons_json FROM oracle_run_replies")
+        self.assertEqual(stored, [(run["run_id"], hashlib.sha256(reply.encode("utf-8")).hexdigest(), "ACCEPTED", "[]")])
+        bad_run = self.new_run()
+        bad = engine.accept_reply_for_run(self.db, bad_run["run_id"], "just some words")
+        self.assertEqual(bad["status"], "REJECTED")
+        self.assertTrue(bad["reasons"])
+        self.assertNotIn("just some words", str(self.rows("SELECT * FROM oracle_run_replies")))
+
+    def test_o6_04_second_reply_refused(self):
+        run = self.new_run()
+        engine.accept_reply_for_run(self.db, run["run_id"], self.reply_for(run["packet"]))
+        self.assert_refused("O6_RUN_CLOSED", lambda: engine.accept_reply_for_run(self.db, run["run_id"], "another reply"))
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM oracle_run_replies"), [(1,)])
+        self.assert_refused("O6_UNKNOWN_RUN", lambda: engine.accept_reply_for_run(self.db, 999, "reply"))
+        self.assert_refused("O6_BAD_TEXT", lambda: engine.accept_reply_for_run(self.db, run["run_id"], None))
+
+    RULE_RECEIPT = {
+        "rule_id": "RULE-SYNTH-1", "version_label": "v1", "in_force_from": "2020-01-01",
+        "in_force_to": None, "key_date": "2026-01-01", "status": "PICKED",
+    }
+    CASE_RECEIPTS = [
+        {"citation": "2019 BCSC 22", "checked_on": "2026-11-13", "library_status": "FOUND", "overruled_status": "NO_OVERRULING_RECORDED"},
+        {"citation": "2020 BCCA 11", "checked_on": "2026-11-13", "library_status": "FOUND", "overruled_status": "OVERRULED"},
+    ]
+
+    def test_o6_05_receipt_lists_units_rules_and_gaps(self):
+        run = self.new_run()
+        reply = self.reply_for(run["packet"])
+        engine.accept_reply_for_run(self.db, run["run_id"], reply)
+        got = engine.build_answer_receipt(self.db, run["run_id"], [self.RULE_RECEIPT], self.CASE_RECEIPTS, reply)
+        self.assertEqual(got["status"], "ACCEPTED")
+        self.assertEqual(got["units_used"], ["U-001"])
+        self.assertEqual(got["rules"], [{
+            "rule_id": "RULE-SYNTH-1", "version_label": "v1", "in_force_from": "2020-01-01",
+            "in_force_to": None, "key_date": "2026-01-01",
+        }])
+        self.assertEqual(got["case_law"], [{"citation": "2019 BCSC 22", "checked_on": "2026-11-13"}])
+        self.assertEqual(got["gaps"], ["[CHECK: missing from packet]"])
+        self.assertEqual(got["notice"], core.LEGAL_INFORMATION_NOTICE)
+        self.assert_refused("O6_NO_REPLY", lambda: engine.build_answer_receipt(self.db, self.new_run()["run_id"], [], [], reply))
+        self.assert_refused("O6_REPLY_MISMATCH", lambda: engine.build_answer_receipt(self.db, run["run_id"], [], [], reply + " "))
+        self.assert_refused("O6_REPLY_MISMATCH", lambda: engine.build_answer_receipt(self.db, run["run_id"], [], []))
+        self.assert_refused("O6_UNKNOWN_RUN", lambda: engine.build_answer_receipt(self.db, 999, [], []))
+        self.assert_refused("O6_BAD_RECEIPTS", lambda: engine.build_answer_receipt(self.db, run["run_id"], [{"rule_id": "x"}], [], reply))
+
+    def test_o6_05_packet_only_receipt_without_a_reply(self):
+        run = self.new_run()
+        got = engine.build_answer_receipt(self.db, run["run_id"], [self.RULE_RECEIPT], self.CASE_RECEIPTS)
+        self.assertEqual(got["status"], "PACKET_ONLY")
+        self.assertEqual(got["units_used"], ["U-001", "U-002", "U-003", "U-004"])
+        self.assertEqual(got["gaps"], [])
+        self.assertEqual(len(got["rules"]), 1)
+        self.assertEqual(len(got["case_law"]), 1)
+
+    def test_o6_05_rejected_reply_never_shown(self):
+        run = self.new_run()
+        reply = "## 1. Manifest Receipt\nThe made-up secret words are here."
+        checked = engine.accept_reply_for_run(self.db, run["run_id"], reply)
+        self.assertEqual(checked["status"], "REJECTED")
+        got = engine.build_answer_receipt(self.db, run["run_id"], [self.RULE_RECEIPT], self.CASE_RECEIPTS, reply)
+        self.assertEqual(set(got), {"status", "reasons", "notice"})
+        self.assertEqual(got["status"], "REJECTED")
+        self.assertTrue(got["reasons"])
+        self.assertNotIn("secret words", str(got))
+
+
 if __name__ == "__main__":
     unittest.main()
