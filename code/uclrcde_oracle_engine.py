@@ -1494,3 +1494,303 @@ def facts_ready_for_analysis(db_path: str, intake_id: int, weight: int = 30) -> 
     finally:
         conn.close()
     return {"units": units, "open_flags": open_flags}
+
+
+# ---------------------------------------------------------------------------
+# Batch O5: the case-law gate
+# ---------------------------------------------------------------------------
+
+import uclrcde_evidence as evidence
+
+_CASE_STATUSES = ("FOUND", "NOT_IN_LIBRARY", "MALFORMED")
+_OVERRULE_STATUSES = ("OVERRULED", "NEEDS_PERSON", "NO_OVERRULING_RECORDED")
+_CASE_KEYS = ("citation", "doc_id", "paragraphs", "weight")
+
+
+def _is_https_url(value: object) -> bool:
+    """Say whether a value is an HTTPS web address with a host.
+
+    Inputs: value, anything.
+    Outputs: True for text that starts with https:// and has a host part.
+    Errors: none.
+    """
+    return isinstance(value, str) and value.startswith("https://") and len(value) > len("https://") and " " not in value
+
+
+# INST-O5-01: COURT_LADDER_SETTINGS
+def load_court_hierarchy(hierarchy_json: str) -> dict:
+    """Read a reviewed list of which courts sit above which, with full chains.
+
+    Inputs: hierarchy_json, JSON text
+        {"source_url": "https://...", "entered_by": str, "higher": {court_code: [higher court codes]}}.
+    Outputs: {"source_url", "entered_by", "higher_all": {court: [every court above it, sorted]}}.
+    Errors: O5_BAD_HIERARCHY (bad JSON, missing field, non-HTTPS source),
+        O5_UNKNOWN_COURT, O5_CYCLE (a court above itself).
+    """
+    try:
+        data = json.loads(hierarchy_json)
+    except (TypeError, ValueError) as error:
+        raise ValueError("O5_BAD_HIERARCHY: the hierarchy is not valid JSON") from error
+    if not isinstance(data, dict) or any(key not in data for key in ("source_url", "entered_by", "higher")):
+        raise ValueError("O5_BAD_HIERARCHY: needs source_url, entered_by and higher")
+    if not _is_https_url(data["source_url"]):
+        raise ValueError("O5_BAD_HIERARCHY: source_url must be an HTTPS address")
+    if not isinstance(data["entered_by"], str) or not data["entered_by"].strip():
+        raise ValueError("O5_BAD_HIERARCHY: entered_by must be non-blank text")
+    higher = data["higher"]
+    if not isinstance(higher, dict) or any(
+        not isinstance(codes, list) or any(not isinstance(code, str) for code in codes) for codes in higher.values()
+    ):
+        raise ValueError("O5_BAD_HIERARCHY: higher must map each court to a list of court codes")
+    for court, codes in higher.items():
+        for code in [court, *codes]:
+            if code not in oracle.KNOWN_COURT_CODES:
+                raise ValueError(f"O5_UNKNOWN_COURT: {code!r} is not a known court code")
+    higher_all: dict = {}
+    for court in higher:
+        seen: set = set()
+        waiting = list(higher[court])
+        while waiting:
+            code = waiting.pop()
+            if code in seen:
+                continue
+            seen.add(code)
+            waiting.extend(higher.get(code, []))
+        if court in seen:
+            raise ValueError(f"O5_CYCLE: court {court} is above itself")
+        higher_all[court] = sorted(seen)
+    for codes in list(higher_all.values()):
+        for code in codes:
+            higher_all.setdefault(code, [])
+    return {"source_url": data["source_url"], "entered_by": data["entered_by"], "higher_all": higher_all}
+
+
+def _check_hierarchy_shape(hierarchy: object) -> dict:
+    """Check that a hierarchy has the shape load_court_hierarchy returns.
+
+    Inputs: hierarchy, anything.
+    Outputs: the higher_all mapping.
+    Errors: O5_BAD_HIERARCHY.
+    """
+    if (
+        not isinstance(hierarchy, dict)
+        or not _is_https_url(hierarchy.get("source_url"))
+        or not isinstance(hierarchy.get("entered_by"), str)
+        or not isinstance(hierarchy.get("higher_all"), dict)
+    ):
+        raise ValueError("O5_BAD_HIERARCHY: not the load_court_hierarchy shape")
+    for court, codes in hierarchy["higher_all"].items():
+        if court not in oracle.KNOWN_COURT_CODES or not isinstance(codes, list) or any(
+            code not in oracle.KNOWN_COURT_CODES for code in codes
+        ):
+            raise ValueError("O5_BAD_HIERARCHY: not the load_court_hierarchy shape")
+    return hierarchy["higher_all"]
+
+
+# INST-O5-02: FIND_IT_IN_THE_LOCKED_LIBRARY
+def find_case_in_library(db_path: str, citation: str) -> dict:
+    """Say whether a neutral citation is found in the locked library.
+
+    Inputs: db_path, a UCLRCDE database file; citation, text holding one citation.
+    Outputs: {"status": "FOUND" | "NOT_IN_LIBRARY" | "MALFORMED", "citation",
+        "normalized", "court", "year", "number"}. FOUND only when
+        oracle.check_citations_in_library says FOUND_LOCKED. Text with no
+        citation shape at all is MALFORMED with empty parts.
+    Errors: O5_BAD_CITATION (blank, or more than one citation in the text).
+    """
+    if not isinstance(citation, str) or not citation.strip():
+        raise ValueError("O5_BAD_CITATION: the citation is blank")
+    items = oracle.check_citations_in_library(db_path, citation)
+    if len(items) > 1:
+        raise ValueError("O5_BAD_CITATION: give exactly one citation")
+    if not items:
+        return {"status": "MALFORMED", "citation": citation, "normalized": None, "court": None, "year": None, "number": None}
+    item = items[0]
+    if item["status"] == "FOUND_LOCKED":
+        status = "FOUND"
+    elif item["status"] == "NOT_IN_LIBRARY":
+        status = "NOT_IN_LIBRARY"
+    else:
+        status = "MALFORMED"
+    return {
+        "status": status,
+        "citation": citation,
+        "normalized": item["normalized"],
+        "court": item["court"],
+        "year": item["year"],
+        "number": item["number"],
+    }
+
+
+# INST-O5-03: CHECK_AGAINST_HIGHER_COURTS
+def check_case_not_overruled(db_path: str, matter_id: str, citation: str, hierarchy: dict) -> dict:
+    """Look for recorded overrulings of a case and say which court made them.
+
+    Inputs: db_path; matter_id, a registered matter; citation, one citation as
+        written; hierarchy, the load_court_hierarchy result.
+    Outputs: {"status": "OVERRULED" | "NEEDS_PERSON" | "NO_OVERRULING_RECORDED",
+        "citation", "overruling": [{"from_doc_id", "court", "link_type"}],
+        "higher_courts_checked": [codes]}. OVERRULED when a court in the
+        case's higher courts overruled it; NEEDS_PERSON when the overruling
+        court is not higher or cannot be read from the document ID.
+        NO_OVERRULING_RECORDED means only that nobody recorded one.
+    Errors: O5_UNKNOWN_MATTER, O5_BAD_HIERARCHY.
+    """
+    higher_all = _check_hierarchy_shape(hierarchy)
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        try:
+            core._require_matter(conn, matter_id)
+        except ValueError as error:
+            raise ValueError("O5_UNKNOWN_MATTER: the matter is not registered") from error
+        try:
+            rows = conn.execute(
+                "SELECT from_doc_id, link_type, to_ref FROM evidence_map_links WHERE matter_id = ? ORDER BY id",
+                (matter_id,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+    finally:
+        conn.close()
+    case = oracle.find_canadian_citations(citation) if isinstance(citation, str) else []
+    case_court = case[0]["court"] if len(case) == 1 and case[0]["status"] == "FORMAT_OK" else None
+    normalized = case[0]["normalized"] if len(case) == 1 else None
+    higher_courts = list(higher_all.get(case_court, [])) if case_court else []
+    overruling: list = []
+    for from_doc_id, link_type, to_ref in rows:
+        if link_type not in evidence.OVERRULING_TYPES or to_ref not in (citation, normalized):
+            continue
+        court = None
+        for found in oracle.find_canadian_citations(from_doc_id):
+            if found["status"] == "FORMAT_OK":
+                court = found["court"]
+                break
+        overruling.append({"from_doc_id": from_doc_id, "court": court, "link_type": link_type})
+    if not overruling:
+        status = "NO_OVERRULING_RECORDED"
+    elif any(item["court"] in higher_courts for item in overruling if item["court"]):
+        status = "OVERRULED"
+    else:
+        status = "NEEDS_PERSON"
+    return {"status": status, "citation": citation, "overruling": overruling, "higher_courts_checked": higher_courts}
+
+
+def _ensure_case_law_receipts(conn: sqlite3.Connection) -> None:
+    """Create the add-only case_law_receipts table when it is not there yet.
+
+    Inputs: conn, an open UCLRCDE database connection.
+    Outputs: None.
+    Errors: sqlite3 errors pass through.
+    """
+    with conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS case_law_receipts ("
+            "receipt_id INTEGER PRIMARY KEY, citation TEXT NOT NULL, court TEXT, year INTEGER, number INTEGER, "
+            "library_status TEXT NOT NULL, overruled_status TEXT NOT NULL, higher_courts_json TEXT NOT NULL, "
+            "checked_by TEXT NOT NULL, checked_on TEXT NOT NULL)"
+        )
+
+
+# INST-O5-04: CASE_LAW_RECEIPT
+def record_case_law_receipt(db_path: str, found: dict, overruled: dict, checked_by: str, checked_on: str) -> dict:
+    """Record a dated receipt for one case-law decision.
+
+    Inputs: db_path; found, the find_case_in_library result; overruled, the
+        check_case_not_overruled result for the same citation; checked_by,
+        non-blank text; checked_on, a real date YYYY-MM-DD.
+    Outputs: the new case_law_receipts row as a dict (receipt_id, citation,
+        court, year, number, library_status, overruled_status,
+        higher_courts_json, checked_by, checked_on).
+    Errors: O5_BAD_RESULT, O5_BAD_DATE, O5_BAD_FIELD.
+    """
+    if (
+        not isinstance(found, dict)
+        or not isinstance(overruled, dict)
+        or found.get("status") not in _CASE_STATUSES
+        or overruled.get("status") not in _OVERRULE_STATUSES
+        or not isinstance(found.get("citation"), str)
+        or found.get("citation") != overruled.get("citation")
+        or not isinstance(overruled.get("higher_courts_checked"), list)
+        or any(key not in found for key in ("court", "year", "number"))
+    ):
+        raise ValueError("O5_BAD_RESULT: the inputs are not matching find and overruled results")
+    if not _real_iso_date(checked_on):
+        raise ValueError("O5_BAD_DATE: checked_on must be a real date YYYY-MM-DD")
+    if not isinstance(checked_by, str) or not checked_by.strip():
+        raise ValueError("O5_BAD_FIELD: checked_by must be non-blank text")
+    higher_json = json.dumps(overruled["higher_courts_checked"])
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        _ensure_case_law_receipts(conn)
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO case_law_receipts (citation, court, year, number, library_status, overruled_status, "
+                "higher_courts_json, checked_by, checked_on) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (found["citation"], found["court"], found["year"], found["number"], found["status"],
+                 overruled["status"], higher_json, checked_by, checked_on),
+            )
+        receipt_id = cursor.lastrowid
+    finally:
+        conn.close()
+    return {
+        "receipt_id": receipt_id,
+        "citation": found["citation"],
+        "court": found["court"],
+        "year": found["year"],
+        "number": found["number"],
+        "library_status": found["status"],
+        "overruled_status": overruled["status"],
+        "higher_courts_json": higher_json,
+        "checked_by": checked_by,
+        "checked_on": checked_on,
+    }
+
+
+# INST-O5-05: ADMIT_CASE_LAW_UNITS
+def admit_case_law_units(
+    db_path: str,
+    matter_id: str,
+    cases: list,
+    hierarchy: dict,
+    matter_court: str,
+    checked_by: str,
+    checked_on: str,
+) -> dict:
+    """Turn only found, not-overruled cases into LAW units, with receipts.
+
+    Inputs: db_path; matter_id; cases, a non-empty list of {"citation",
+        "doc_id", "paragraphs": [int], "weight": int}; hierarchy, the
+        load_court_hierarchy result; matter_court, the court of the matter;
+        checked_by and checked_on as in record_case_law_receipt.
+    Outputs: {"units", "admitted": [citations], "kept_out": [{"citation",
+        "reason"}], "receipts"}. A case is admitted only when FOUND and
+        NO_OVERRULING_RECORDED. Its LAW unit is tier 1 when its court is in
+        matter_court's higher courts, else tier 3.
+    Errors: O5_BAD_CASES, O5_UNKNOWN_COURT, and the O5-02, O5-03, O5-04
+        and make_unit refusals.
+    """
+    higher_all = _check_hierarchy_shape(hierarchy)
+    if matter_court not in oracle.KNOWN_COURT_CODES:
+        raise ValueError(f"O5_UNKNOWN_COURT: {matter_court!r} is not a known court code")
+    if not isinstance(cases, (list, tuple)) or not cases or any(
+        not isinstance(case, dict) or any(key not in case for key in _CASE_KEYS) for case in cases
+    ):
+        raise ValueError("O5_BAD_CASES: give a non-empty list of cases with citation, doc_id, paragraphs and weight")
+    units: list = []
+    admitted: list = []
+    kept_out: list = []
+    receipts: list = []
+    for case in cases:
+        found = find_case_in_library(db_path, case["citation"])
+        overruled = check_case_not_overruled(db_path, matter_id, case["citation"], hierarchy)
+        receipts.append(record_case_law_receipt(db_path, found, overruled, checked_by, checked_on))
+        if found["status"] != "FOUND":
+            kept_out.append({"citation": case["citation"], "reason": found["status"]})
+            continue
+        if overruled["status"] != "NO_OVERRULING_RECORDED":
+            kept_out.append({"citation": case["citation"], "reason": overruled["status"]})
+            continue
+        tier = 1 if found["court"] in higher_all.get(matter_court, []) else 3
+        units.extend(units_from_locked_document(db_path, case["doc_id"], "LAW", tier, case["weight"], case["paragraphs"]))
+        admitted.append(case["citation"])
+    return {"units": units, "admitted": admitted, "kept_out": kept_out, "receipts": receipts}
