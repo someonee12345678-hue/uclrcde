@@ -1794,3 +1794,332 @@ def admit_case_law_units(
         units.extend(units_from_locked_document(db_path, case["doc_id"], "LAW", tier, case["weight"], case["paragraphs"]))
         admitted.append(case["citation"])
     return {"units": units, "admitted": admitted, "kept_out": kept_out, "receipts": receipts}
+
+
+# ---------------------------------------------------------------------------
+# Batch O6: runner by role. The route is a setting, no AI is the default, and
+# a packet that holds case material (FACT units) never leaves the device.
+# Canary: ORACLE = FRESH -> courier
+# ---------------------------------------------------------------------------
+from collections.abc import Callable
+
+_RUNNER_ROUTES = ("no_ai", "local_model", "own_account_paste")
+_RUNNER_KEYS = ("route", "local_model_is_on_device")
+
+
+# INST-O6-01: RUNNER_SETTINGS
+def load_oracle_runner_settings(settings_json: str) -> dict:
+    """Read and check the setting that says how a packet is run.
+
+    Inputs: settings_json, JSON text such as {"route": "no_ai",
+        "local_model_is_on_device": false}. Both keys are optional; the route
+        defaults to "no_ai". The route is a role, never a company or model name.
+    Outputs: {"route", "local_model_is_on_device", "sends_off_device"}.
+        sends_off_device is True only for "own_account_paste".
+    Errors: O6_BAD_SETTINGS (bad JSON, not an object, unknown route or key, or a
+        flag that is not true or false), O6_LOCAL_NOT_ON_DEVICE.
+    """
+    try:
+        data = json.loads(settings_json)
+    except (TypeError, ValueError) as error:
+        raise ValueError("O6_BAD_SETTINGS: the settings must be JSON text") from error
+    if not isinstance(data, dict) or any(key not in _RUNNER_KEYS for key in data):
+        raise ValueError("O6_BAD_SETTINGS: the settings must be an object with only route and local_model_is_on_device")
+    route = data.get("route", "no_ai")
+    if not isinstance(route, str) or route not in _RUNNER_ROUTES:
+        raise ValueError("O6_BAD_SETTINGS: route must be no_ai, local_model or own_account_paste")
+    on_device = data.get("local_model_is_on_device", False)
+    if not isinstance(on_device, bool):
+        raise ValueError("O6_BAD_SETTINGS: local_model_is_on_device must be true or false")
+    if route == "local_model" and not on_device:
+        raise ValueError("O6_LOCAL_NOT_ON_DEVICE: a local model must be on the device")
+    return {"route": route, "local_model_is_on_device": on_device, "sends_off_device": route == "own_account_paste"}
+
+
+def _ensure_run_tables(conn: sqlite3.Connection) -> None:
+    """Create the add-only run tables when they are not there yet.
+
+    Inputs: conn, an open UCLRCDE database connection.
+    Outputs: None.
+    Errors: sqlite3 errors pass through.
+    """
+    with conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS oracle_runs ("
+            "run_id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, packet_sha256 TEXT NOT NULL, "
+            "packet_text TEXT NOT NULL, has_fact_units INTEGER NOT NULL, created_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS oracle_run_replies ("
+            "run_id INTEGER NOT NULL UNIQUE, reply_sha256 TEXT NOT NULL, status TEXT NOT NULL, "
+            "reasons_json TEXT NOT NULL, received_at TEXT NOT NULL)"
+        )
+
+
+def _read_run(conn: sqlite3.Connection, run_id: object) -> dict:
+    """Read one run row, or refuse when there is no such run.
+
+    Inputs: conn, an open database connection; run_id, anything.
+    Outputs: {"run_id", "case_id", "packet_sha256", "packet_text", "has_fact_units"}.
+    Errors: O6_UNKNOWN_RUN.
+    """
+    row = None
+    if _is_whole_number(run_id):
+        row = conn.execute(
+            "SELECT run_id, case_id, packet_sha256, packet_text, has_fact_units FROM oracle_runs WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+    if row is None:
+        raise ValueError(f"O6_UNKNOWN_RUN: no run {run_id!r}")
+    return {
+        "run_id": row[0],
+        "case_id": row[1],
+        "packet_sha256": row[2],
+        "packet_text": row[3],
+        "has_fact_units": bool(row[4]),
+    }
+
+
+# INST-O6-02: ONE_FRESH_PACKET_PER_QUESTION
+def new_question_packet(
+    db_path: str,
+    case_id: str,
+    question: str,
+    law_units: list,
+    fact_units: list,
+    case_units: list,
+) -> dict:
+    """Build a new packet for one question and store it on the device.
+
+    Inputs: db_path; case_id, a registered matter; question, one line; law_units
+        (from O2-04), fact_units (from O4-05) and case_units (from O5-05), each a
+        list of make_unit dicts. No earlier reply is ever read into the packet.
+    Outputs: {"run_id", "packet"}. One row goes into table oracle_runs (run_id,
+        case_id, packet_sha256, packet_text, has_fact_units, created_at).
+    Errors: O6_UNKNOWN_CASE, and the build_unit_packet refusals (O1_BAD_UNITS
+        when a unit list is not a list).
+    """
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        try:
+            core._require_matter(conn, case_id)
+        except ValueError as error:
+            raise ValueError("O6_UNKNOWN_CASE: the case is not a registered matter") from error
+        if not all(isinstance(group, (list, tuple)) for group in (law_units, case_units, fact_units)):
+            raise ValueError("O1_BAD_UNITS: each group of units must be a list")
+        all_units = list(law_units) + list(case_units) + list(fact_units)
+        packet = build_unit_packet(all_units, question)
+        has_fact = any(unit["ladder"] == "FACT" for unit in all_units)
+        _ensure_run_tables(conn)
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO oracle_runs (case_id, packet_sha256, packet_text, has_fact_units, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (case_id, packet["packet_sha256"], packet["packet_text"], int(has_fact), datetime.now(timezone.utc).isoformat()),
+            )
+        run_id = cursor.lastrowid
+    finally:
+        conn.close()
+    return {"run_id": run_id, "packet": packet}
+
+
+# INST-O6-03: RUN_BY_ROLE
+def run_packet_by_role(
+    db_path: str,
+    run_id: int,
+    settings: dict,
+    local_model_fn: Callable | None = None,
+    approved_by_person: bool = False,
+) -> dict:
+    """Hand a stored packet to the route the settings name, without any network.
+
+    Inputs: db_path; run_id from new_question_packet; settings, the
+        load_oracle_runner_settings result (the run does not store its route);
+        local_model_fn, a function from packet text to reply text (used only by
+        "local_model"); approved_by_person, the person's yes for this run.
+    Outputs: "no_ai": {"status": "PACKET_ONLY", "packet_text"}. "local_model":
+        {"status": "REPLY_READY", "reply_text"}. "own_account_paste": a run with
+        FACT units gives {"status": "CASE_FILE_STAYS"}; without approval
+        {"status": "NEEDS_APPROVAL"}; with approval {"status": "PASTE_READY",
+        "packet_text"}. Nothing here opens a network connection.
+    Errors: O6_UNKNOWN_RUN, O6_NO_MODEL_FN, O6_BAD_SETTINGS (also a local model
+        not marked as on the device, or a reply that is not text).
+    """
+    if (
+        not isinstance(settings, dict)
+        or settings.get("route") not in _RUNNER_ROUTES
+        or not isinstance(settings.get("route"), str)
+    ):
+        raise ValueError("O6_BAD_SETTINGS: settings must come from load_oracle_runner_settings")
+    route = settings["route"]
+    if route == "local_model" and settings.get("local_model_is_on_device") is not True:
+        raise ValueError("O6_BAD_SETTINGS: a local model must be marked as on the device")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        _ensure_run_tables(conn)
+        run = _read_run(conn, run_id)
+    finally:
+        conn.close()
+    if route == "no_ai":
+        return {"status": "PACKET_ONLY", "packet_text": run["packet_text"]}
+    if route == "local_model":
+        if not callable(local_model_fn):
+            raise ValueError("O6_NO_MODEL_FN: the local model route needs a function")
+        reply = local_model_fn(run["packet_text"])
+        if not isinstance(reply, str):
+            raise ValueError("O6_BAD_SETTINGS: the local model must return text")
+        return {"status": "REPLY_READY", "reply_text": reply}
+    if run["has_fact_units"]:
+        return {"status": "CASE_FILE_STAYS"}
+    if approved_by_person is not True:
+        return {"status": "NEEDS_APPROVAL"}
+    return {"status": "PASTE_READY", "packet_text": run["packet_text"]}
+
+
+# INST-O6-04: TAKE_THE_REPLY_BACK
+def accept_reply_for_run(db_path: str, run_id: int, reply_text: str) -> dict:
+    """Check the one reply that comes back for a run, and close the run.
+
+    Inputs: db_path; run_id from new_question_packet; reply_text, the AI's reply.
+    Outputs: the check_oracle_reply result ({"status", "reasons", "notice"})
+        plus "run_id". One row goes into table oracle_run_replies (run_id unique,
+        reply_sha256, status, reasons_json, received_at): the fingerprint and
+        reason codes only, never the reply text.
+    Errors: O6_UNKNOWN_RUN, O6_RUN_CLOSED (the run already has a reply), O6_BAD_TEXT.
+    """
+    if not isinstance(reply_text, str):
+        raise ValueError("O6_BAD_TEXT: the reply must be text")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        _ensure_run_tables(conn)
+        run = _read_run(conn, run_id)
+        if conn.execute("SELECT 1 FROM oracle_run_replies WHERE run_id = ?", (run["run_id"],)).fetchone():
+            raise ValueError("O6_RUN_CLOSED: this run already has a reply; a new question needs a new packet")
+    finally:
+        conn.close()
+    parsed = parse_unit_packet(run["packet_text"])
+    packet = {
+        "status": "READY",
+        "packet_text": run["packet_text"],
+        "packet_sha256": run["packet_sha256"],
+        "expected_unit_count": parsed["expected_unit_count"],
+        "units": parsed["units"],
+    }
+    result = check_oracle_reply(db_path, packet, reply_text)
+    stored = [{key: reason[key] for key in ("check", "reason", "id") if key in reason} for reason in result["reasons"]]
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO oracle_run_replies (run_id, reply_sha256, status, reasons_json, received_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        run["run_id"],
+                        hashlib.sha256(reply_text.encode("utf-8")).hexdigest(),
+                        result["status"],
+                        json.dumps(stored),
+                        datetime.now(timezone.utc).isoformat(),
+                    ),
+                )
+        except sqlite3.IntegrityError as error:
+            raise ValueError("O6_RUN_CLOSED: this run already has a reply; a new question needs a new packet") from error
+    finally:
+        conn.close()
+    return {**result, "run_id": run["run_id"]}
+
+
+def _receipt_rules(rule_receipts: object) -> list:
+    """Keep the receipt fields of each rule version used.
+
+    Inputs: rule_receipts, the PICKED results from law_units_for_date.
+    Outputs: list of {rule_id, version_label, in_force_from, in_force_to, key_date}.
+    Errors: O6_BAD_RECEIPTS.
+    """
+    keys = ("rule_id", "version_label", "in_force_from", "in_force_to", "key_date")
+    if not isinstance(rule_receipts, (list, tuple)) or any(
+        not isinstance(item, dict) or any(key not in item for key in keys) for item in rule_receipts
+    ):
+        raise ValueError("O6_BAD_RECEIPTS: rule receipts must be the O2-04 receipts")
+    return [{key: item[key] for key in keys} for item in rule_receipts]
+
+
+def _receipt_cases(case_receipts: object) -> list:
+    """Keep the citation and date of each case that was admitted.
+
+    Inputs: case_receipts, the receipts from admit_case_law_units. A receipt
+        that says the case was missing from the library or overruled is left out.
+    Outputs: list of {citation, checked_on}.
+    Errors: O6_BAD_RECEIPTS.
+    """
+    if not isinstance(case_receipts, (list, tuple)) or any(
+        not isinstance(item, dict) or "citation" not in item or "checked_on" not in item for item in case_receipts
+    ):
+        raise ValueError("O6_BAD_RECEIPTS: case receipts must be the O5-05 receipts")
+    return [
+        {"citation": item["citation"], "checked_on": item["checked_on"]}
+        for item in case_receipts
+        if item.get("library_status", "FOUND") == "FOUND"
+        and item.get("overruled_status", "NO_OVERRULING_RECORDED") == "NO_OVERRULING_RECORDED"
+    ]
+
+
+# INST-O6-05: ANSWER_WITH_ITS_RECEIPT
+def build_answer_receipt(
+    db_path: str,
+    run_id: int,
+    rule_receipts: list,
+    case_receipts: list,
+    reply_text: str | None = None,
+) -> dict:
+    """Show what an answer rests on, or show nothing when the reply failed.
+
+    Inputs: db_path; run_id; rule_receipts (the O2-04 receipts); case_receipts
+        (the O5-05 receipts); reply_text, the reply that O6-04 stored a
+        fingerprint for (its SHA-256 must match).
+    Outputs: ACCEPTED: {"status", "units_used": IDs quoted in the reply, "rules",
+        "case_law", "gaps": each [CHECK] and [CONFLICT] marker, "notice"}. Any
+        other reply status: only {"status", "reasons", "notice"}; the reply is
+        never shown. A run with no reply and reply_text None gives the
+        PACKET_ONLY receipt: every unit ID in the packet, the rules, the case
+        law, and gaps [].
+    Errors: O6_UNKNOWN_RUN, O6_NO_REPLY (reply_text given but no reply stored),
+        O6_REPLY_MISMATCH (reply_text missing or not the stored reply),
+        O6_BAD_RECEIPTS.
+    """
+    rules = _receipt_rules(rule_receipts)
+    cases = _receipt_cases(case_receipts)
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        _ensure_run_tables(conn)
+        run = _read_run(conn, run_id)
+        stored = conn.execute(
+            "SELECT reply_sha256, status, reasons_json FROM oracle_run_replies WHERE run_id = ?", (run["run_id"],)
+        ).fetchone()
+    finally:
+        conn.close()
+    notice = core.LEGAL_INFORMATION_NOTICE
+    if stored is None:
+        if reply_text is not None:
+            raise ValueError("O6_NO_REPLY: check the reply with accept_reply_for_run first")
+        parsed = parse_unit_packet(run["packet_text"])
+        return {
+            "status": "PACKET_ONLY",
+            "units_used": [unit["id"] for unit in parsed["units"]],
+            "rules": rules,
+            "case_law": cases,
+            "gaps": [],
+            "notice": notice,
+        }
+    if not isinstance(reply_text, str) or hashlib.sha256(reply_text.encode("utf-8")).hexdigest() != stored[0]:
+        raise ValueError("O6_REPLY_MISMATCH: the reply is not the one stored for this run")
+    if stored[1] != "ACCEPTED":
+        return {"status": stored[1], "reasons": json.loads(stored[2]), "notice": notice}
+    analysis, _ = _analysis_part(reply_text)
+    units_used: list = []
+    for _quote, inner in _cited_quotes(analysis):
+        read = _read_citation(inner)
+        if read and read[0] not in units_used:
+            units_used.append(read[0])
+    gaps = [match.group(0) for match in re.finditer(r"\[(?:CHECK|CONFLICT):[^\]]*\]", analysis)]
+    return {"status": "ACCEPTED", "units_used": units_used, "rules": rules, "case_law": cases, "gaps": gaps, "notice": notice}
