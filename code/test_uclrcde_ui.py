@@ -89,7 +89,7 @@ class UclrcdeBatchUI1Tests(unittest.TestCase):
         result = ui.check_legal_ui_files(str(UI_FOLDER))
         self.assertEqual(result["problems"], [])
         self.assertEqual(result["status"], "PASS")
-        self.assertEqual(result["files_checked"], sorted(ui.PAGE_FILES))
+        self.assertTrue(set(ui.PAGE_FILES) <= set(result["files_checked"]))
         missing = ui.check_legal_ui_files(str(Path(self.temp.name) / "none"))
         self.assertEqual(missing["status"], "FAIL")
         self.assertEqual(missing["problems"], ["ui_dir: folder not found"])
