@@ -1,0 +1,931 @@
+"""One unified legal page on 127.0.0.1 (Batch UI-1).
+
+The module holds the page-file checker, the safe request handler, the welcome
+text, the add-only checklist engine, the main and burner notes, the cases-by-type
+list, the screen plug-ins and the local server. Everything is information only;
+no AI model is used and nothing is written to a file.
+
+Inputs: a database path, a folder of page files, request dicts and the values named in each function.
+Outputs: plain dicts (and bytes in HTTP replies).
+Errors: ValueError whose message starts with a UI_ code.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import inspect
+import json
+import re
+import threading
+from contextlib import closing
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qsl
+
+import uclrcde_clerk as clerk
+import uclrcde_core as core
+
+PAGE_FILES = ("index.html", "app.js", "style.css", "manifest.webmanifest", "sw.js", "icon.svg")
+TAB_PLAN = (
+    ("Main", "tab-main"), ("Burner", "tab-burner"),
+    ("Legal prep", "tab-prep"), ("Cases by type", "tab-cases"),
+)
+SCREEN_PLAN = (
+    {"screen_id": "route", "title": "Court route and filing", "tab": "prep",
+     "module": "uclrcde_ui_route", "script": "screen_route.js", "batch": "UI-4"},
+    {"screen_id": "creator", "title": "Document creator", "tab": "main",
+     "module": "uclrcde_ui_creator", "script": "screen_creator.js", "batch": "UI-2"},
+    {"screen_id": "forms", "title": "Court forms", "tab": "prep",
+     "module": "uclrcde_ui_forms", "script": "screen_forms.js", "batch": "LS-J"},
+    {"screen_id": "guide", "title": "Help guide and question generators", "tab": "prep",
+     "module": "uclrcde_ui_guide", "script": "screen_guide.js", "batch": "UI-3"},
+    {"screen_id": "review", "title": "Lawyer review", "tab": "side",
+     "module": "uclrcde_ui_review", "script": "screen_review.js", "batch": "UI-5"},
+)
+INSTRUCTION_SET = (
+    "You are helping a person who represents themselves. Give legal information, never advice, and never predict an outcome.",
+    "Keep the main topic in the Main tab. Put side questions in the Burner tab, so the main thread stays clean.",
+    "Quote only from documents locked in this engine, word for word, and name the document.",
+    "Never count a deadline yourself. Use the engine's court-day count and say: check the court's own rule.",
+    "Say NOT CHECKED when you cannot check something. Never guess.",
+    "Finish every question in the document creator before anything is sent to an AI.",
+    "Use plain English and always say the next step.",
+)
+PRINCIPAL_CHECKLIST = (
+    ("P1", "Register your matter and choose its case type."),
+    ("P2", "Lock every document you have, so the engine keeps an untouched copy."),
+    ("P3", "Add every date you know to the timeline."),
+    ("P4", "Open the court route for your case and see where you are."),
+    ("P5", "Answer every question in the document creator before anything is sent anywhere."),
+    ("P6", "Check every quote against your locked documents."),
+    ("P7", "Count deadlines only with the court-day table, and check the court's own rule."),
+    ("P8", "Print your filing checklist and take it to the registry."),
+    ("P9", "Run the help guide's \"did we check everything\" list before you file."),
+    ("P10", "Ask duty counsel, legal aid or a lawyer to look at it where you can."),
+)
+WALKTHROUGH = (
+    {"step": 1, "title": "Register the matter and pick its case type",
+     "why": "Every other screen works on one matter, and cases of different types are kept apart."},
+    {"step": 2, "title": "Lock your documents",
+     "why": "The engine keeps an untouched copy, so every quote can be checked word for word."},
+    {"step": 3, "title": "Add the dates you know",
+     "why": "A timeline shows where you are and what comes next."},
+    {"step": 4, "title": "Open the court route",
+     "why": "The route shows the steps of your kind of case and the next one."},
+    {"step": 5, "title": "Build documents in the creator",
+     "why": "Answering every question first means nothing is sent anywhere half finished."},
+    {"step": 6, "title": "Check everything and print the filing checklist",
+     "why": "A last check, with a printed list to take to the registry."},
+)
+SLASH_COMMANDS = ("/features", "/checklist", "/route", "/creator", "/forms", "/guide", "/review", "/control panel")
+
+MAX_BODY_BYTES = 65536
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+       "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json; charset=utf-8",
+    ".svg": "image/svg+xml; charset=utf-8",
+}
+ALLOWED_HOSTS = ("127.0.0.1", "localhost")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ui_checklist_events (
+    event_id INTEGER PRIMARY KEY, scope TEXT NOT NULL, checklist_id TEXT NOT NULL,
+    kind TEXT NOT NULL, item_id TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ui_thread_notes (
+    note_id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, thread TEXT NOT NULL,
+    text TEXT NOT NULL, text_sha256 TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ui_case_types (
+    row_id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, case_type TEXT NOT NULL, at TEXT NOT NULL);
+"""
+_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
+_EVENT_KINDS = ("ADD", "EDIT", "REMOVE", "TICK", "UNTICK", "RESET", "RETIRE")
+
+
+def _error(code: str, message: str) -> ValueError:
+    """Inputs: a UI_ code and a message. Outputs: a ValueError. Errors: none."""
+    return ValueError(f"{code}: {message}")
+
+
+def _check_time(at: object) -> str:
+    """Inputs: a time. Outputs: the same text. Errors: UI_BAD_TIME without an offset."""
+    if not isinstance(at, str):
+        raise _error("UI_BAD_TIME", "the time must be text with an offset")
+    try:
+        moment = datetime.fromisoformat(at)
+    except ValueError:
+        raise _error("UI_BAD_TIME", "the time must be ISO 8601 with an offset") from None
+    if moment.tzinfo is None:
+        raise _error("UI_BAD_TIME", "the time needs an offset such as -08:00")
+    return at
+
+
+def _open(db_path: str):
+    """Inputs: a database path. Outputs: an open connection with the UI tables. Errors: ValueError."""
+    conn = core.open_uclrcde_db(db_path)
+    conn.executescript(_SCHEMA)
+    return conn
+
+
+def _matter_exists(conn, matter_id: object) -> bool:
+    """Inputs: a connection and an id. Outputs: True when the matter is registered. Errors: none."""
+    if not isinstance(matter_id, str):
+        return False
+    return conn.execute("SELECT 1 FROM matters WHERE matter_id = ?", (matter_id,)).fetchone() is not None
+
+
+# ---------------------------------------------------------------- UI-1-01
+
+def _line_of(text: str, position: int) -> int:
+    """Inputs: text and an offset. Outputs: a 1-based line number. Errors: none."""
+    return text.count("\n", 0, position) + 1
+
+
+def _check_index(page: str) -> list:
+    """Inputs: the index.html text. Outputs: problem lines. Errors: none."""
+    problems = []
+    name = "index.html"
+    if not re.search(r'<html[^>]*\blang="en"', page):
+        problems.append(f'{name}: the <html> tag needs lang="en"')
+    if not re.search(r"<title>\s*UCLRCDE legal workspace\s*</title>", page):
+        problems.append(f"{name}: the title must be UCLRCDE legal workspace")
+    if not re.search(r'<meta[^>]*name="viewport"', page):
+        problems.append(f"{name}: the viewport meta tag is missing")
+    headings = re.findall(r"<h([1-6])\b[^>]*>(.*?)</h\1>", page, re.S)
+    h1s = [text for level, text in headings if level == "1"]
+    if len(h1s) != 1 or h1s[0].strip() != "Legal workspace":
+        problems.append(f"{name}: there must be exactly one <h1> reading Legal workspace")
+    previous = 0
+    for level, _text in headings:
+        if int(level) > previous + 1:
+            problems.append(f"{name}: heading levels skip (an <h{level}> follows h{previous})")
+            break
+        previous = int(level)
+    nav = re.search(r'<nav[^>]*\bid="tabs"[^>]*>(.*?)</nav>', page, re.S)
+    if not nav:
+        problems.append(f'{name}: <nav id="tabs"> is missing')
+    else:
+        found = [(re.sub(r"\s+", " ", label).strip(), control) for control, label in re.findall(
+            r'<button[^>]*\baria-controls="([^"]*)"[^>]*>(.*?)</button>', nav.group(1), re.S)]
+        if found != list(TAB_PLAN):
+            problems.append(f"{name}: the four tabs must be Main, Burner, Legal prep and Cases by type, in that order, "
+                            "each with aria-controls naming tab-main, tab-burner, tab-prep and tab-cases")
+    for _label, section_id in TAB_PLAN:
+        if not re.search(rf'<section[^>]*\bid="{section_id}"', page):
+            problems.append(f'{name}: <section id="{section_id}"> is missing')
+    if not re.search(r'<aside[^>]*\bid="side"[^>]*\bhidden\b', page):
+        problems.append(f'{name}: <aside id="side" hidden> is missing or not closed by default')
+    if not re.search(r"<button[^>]*>\s*More\s*</button>", page):
+        problems.append(f"{name}: the small More button is missing")
+    notice = re.search(r'<p[^>]*\bid="notice"[^>]*>(.*?)</p>', page, re.S)
+    if not notice or re.sub(r"\s+", " ", html.unescape(notice.group(1))).strip() != core.LEGAL_INFORMATION_NOTICE:
+        problems.append(f'{name}: <p id="notice"> must hold the legal information notice word for word')
+    if re.search(r"<[^>]*\son[a-z]+\s*=", page):
+        problems.append(f"{name}: an inline on...= handler is not allowed")
+    if re.search(r"<script(?![^>]*\bsrc=)", page):
+        problems.append(f"{name}: inline scripts are not allowed")
+    label_targets = set(re.findall(r'<label[^>]*\bfor="([^"]+)"', page))
+    for tag in re.finditer(r"<(input|select|textarea)\b([^>]*)>", page):
+        attrs = tag.group(2)
+        kind = re.search(r'\btype="([^"]*)"', attrs)
+        if tag.group(1) == "input" and kind and kind.group(1) in ("button", "submit", "hidden"):
+            continue
+        ident = re.search(r'\bid="([^"]+)"', attrs)
+        if not ident or ident.group(1) not in label_targets:
+            problems.append(f"{name}: line {_line_of(page, tag.start())}: a {tag.group(1)} has no matching <label for>")
+    return problems
+
+
+def _check_script(name: str, text: str) -> list:
+    """Inputs: a .js file name and text. Outputs: problem lines. Errors: none."""
+    problems = []
+    forbidden = (
+        (r"\binnerHTML\b", "innerHTML"), (r"\bouterHTML\b", "outerHTML"),
+        (r"\binsertAdjacentHTML\b", "insertAdjacentHTML"), (r"document\s*\.\s*write\b", "document.write"),
+        (r"\beval\s*\(", "eval"), (r"\bnew\s+Function\b", "new Function"),
+    )
+    for pattern, label in forbidden:
+        if re.search(pattern, text):
+            problems.append(f"{name}: {label} is not allowed")
+    if re.search(r"https?:", text):
+        problems.append(f"{name}: an http: or https: address is not allowed")
+    for call in re.finditer(r"(?<![\w.$])fetch\s*\(\s*([^)]*)\)", text):
+        argument = call.group(1).strip()
+        if name == "sw.js":
+            if argument != "event.request":
+                problems.append(f"{name}: only fetch(event.request) is allowed")
+        elif not (re.match(r"""^["'`]/api/""", argument) or re.match(r"^[A-Za-z_$][\w$]*\b", argument)):
+            problems.append(f"{name}: fetch may only call a relative /api/ address")
+    return problems
+
+
+def _check_style(text: str) -> list:
+    """Inputs: the style.css text. Outputs: problem lines. Errors: none."""
+    problems = []
+    name = "style.css"
+    if "@media print" not in text:
+        problems.append(f"{name}: print styles (@media print) are missing")
+    for size in re.findall(r"font-size\s*:\s*(\d+(?:\.\d+)?)px", text):
+        if float(size) < 14:
+            problems.append(f"{name}: font size {size}px is under 14px")
+    for width in re.findall(r"(?<![-\w])width\s*:\s*(\d+(?:\.\d+)?)px", text):
+        if float(width) > 360:
+            problems.append(f"{name}: a fixed width of {width}px is over 360px")
+    if "@import" in text:
+        problems.append(f"{name}: @import is not allowed")
+    if re.search(r"url\(\s*[\"']?(?:https?:)?//", text):
+        problems.append(f"{name}: url() to another site is not allowed")
+    return problems
+
+
+def _check_texts(files: dict) -> dict:
+    """Inputs: a dict of file name to text. Outputs: the checker result. Errors: none (nothing is written)."""
+    problems = []
+    for name in PAGE_FILES:
+        if name not in files:
+            problems.append(f"{name}: file is missing")
+    if "index.html" in files:
+        problems += _check_index(files["index.html"])
+    if "style.css" in files:
+        problems += _check_style(files["style.css"])
+    for name in sorted(files):
+        if name.endswith(".js"):
+            problems += _check_script(name, files[name])
+    if "manifest.webmanifest" in files:
+        try:
+            manifest = json.loads(files["manifest.webmanifest"])
+        except ValueError:
+            manifest = None
+        icons = manifest.get("icons") if isinstance(manifest, dict) else None
+        icon_ok = isinstance(icons, list) and any(isinstance(i, dict) and i.get("src") == "icon.svg" for i in icons)
+        if not (isinstance(manifest, dict) and manifest.get("name") == "Legal workspace"
+                and manifest.get("start_url") == "." and manifest.get("display") == "standalone" and icon_ok):
+            problems.append("manifest.webmanifest: needs name Legal workspace, start_url ., display standalone and icon.svg")
+    if "app.js" in files:
+        script = files["app.js"]
+        for needle, label in (("window.uclrcdeScreens", "window.uclrcdeScreens"), ("register", "register"),
+                              ("/api/legal/screens", "the /api/legal/screens call"), ("screen_", "screen_<id>.js loading"),
+                              ("serviceWorker", "the service worker registration"), ("offline", "the word offline")):
+            if needle not in script:
+                problems.append(f"app.js: {label} is missing")
+    if "sw.js" in files and "fetch(event.request)" not in files["sw.js"]:
+        problems.append("sw.js: it must answer the page's own requests with fetch(event.request)")
+    return {"status": "FAIL" if problems else "PASS", "problems": problems, "files_checked": sorted(files)}
+
+
+def check_legal_ui_files(ui_dir: str) -> dict:
+    """Check the six page files, and any screen_<id>.js, against the page rules.
+
+    Inputs: the path of the ui folder.
+    Outputs: {"status": "PASS" or "FAIL", "problems": [lines], "files_checked": [sorted names]}.
+    Errors: none raised; a missing folder gives FAIL with "ui_dir: folder not found". Nothing is rendered or written.
+    """
+    folder = Path(str(ui_dir))
+    if not folder.is_dir():
+        return {"status": "FAIL", "problems": ["ui_dir: folder not found"], "files_checked": []}
+    files = {}
+    for path in sorted(folder.iterdir()):
+        if path.is_file() and (path.name in PAGE_FILES or re.fullmatch(r"screen_[a-z]+\.js", path.name)):
+            try:
+                files[path.name] = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                files[path.name] = ""
+    return _check_texts(files)
+
+
+# ---------------------------------------------------------------- UI-1-02
+
+def _json_reply(status: int, body: object, extra: dict | None = None) -> dict:
+    """Inputs: a status and a JSON-ready body. Outputs: a reply dict. Errors: none."""
+    headers = {"Content-Type": "application/json; charset=utf-8", "X-Content-Type-Options": "nosniff",
+               "Cache-Control": "no-store"}
+    headers.update(extra or {})
+    data = json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return {"http_status": status, "headers": headers, "body": data}
+
+
+def _refused(status: int, reason: str, extra: dict | None = None) -> dict:
+    """Inputs: a status and a reason. Outputs: a reply dict. Errors: none."""
+    return _json_reply(status, {"status": "REFUSED", "reason": reason}, extra)
+
+
+def _plain(headers: object) -> dict:
+    """Inputs: request headers. Outputs: a dict with lower-case names. Errors: none."""
+    if not isinstance(headers, dict):
+        return {}
+    return {str(name).lower(): str(value) for name, value in headers.items()}
+
+
+def _body_bytes(body: object) -> bytes:
+    """Inputs: a request body. Outputs: bytes. Errors: none."""
+    if body is None:
+        return b""
+    if isinstance(body, bytes):
+        return body
+    return str(body).encode("utf-8")
+
+
+def _unsafe_path(path: str) -> bool:
+    """Inputs: the path part of a request. Outputs: True when rule 14 refuses it. Errors: none."""
+    return (".." in path or "\\" in path or "//" in path or "%" in path
+            or any(ord(char) < 32 or ord(char) == 127 for char in path))
+
+
+def _config_problem(config: object) -> str:
+    """Inputs: a config. Outputs: a problem line, or an empty string. Errors: none."""
+    if not isinstance(config, dict):
+        return "config must be a dict"
+    for key in ("db_path", "ui_dir", "port"):
+        if key not in config:
+            return f"config needs {key}"
+    if type(config["port"]) is not int:
+        return "config port must be a whole number"
+    return ""
+
+
+def _screen_built(config: dict, screen: dict, handlers: dict) -> bool:
+    """Inputs: the config, a plan entry and the handlers. Outputs: True when its script and handler exist. Errors: none."""
+    return screen["screen_id"] in handlers and (Path(str(config["ui_dir"])) / screen["script"]).is_file()
+
+
+def _serve_file(config: dict, name: str, handlers: dict) -> dict:
+    """Inputs: the config, a file name and the handlers. Outputs: a reply dict. Errors: none."""
+    scripts = {screen["script"] for screen in SCREEN_PLAN}
+    if name not in PAGE_FILES and name not in scripts:
+        return _refused(404, "no such page file")
+    folder = Path(str(config["ui_dir"]))
+    path = folder / name
+    if path.is_symlink():
+        return _refused(403, "a symbolic link is not served")
+    if not path.is_file():
+        return _refused(404, "no such page file")
+    try:
+        if folder.resolve() not in path.resolve().parents:
+            return _refused(403, "the file is outside the ui folder")
+        data = path.read_bytes()
+    except OSError:
+        return _refused(404, "no such page file")
+    suffix = path.suffix
+    headers = {"Content-Type": CONTENT_TYPES[suffix], "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
+    if suffix == ".html":
+        headers["Content-Security-Policy"] = CSP
+    return {"http_status": 200, "headers": headers, "body": data}
+
+
+def _exact_keys(body: dict, keys: tuple) -> None:
+    """Inputs: a body and the exact keys. Outputs: none. Errors: ValueError for a missing or extra key."""
+    if set(body) != set(keys):
+        raise ValueError("the request needs exactly these keys: " + ", ".join(keys))
+
+
+def _app_action(config: dict, method: str, action: str, query: dict, body: dict | None) -> dict:
+    """Inputs: the config and one /api/legal/app/<action> request. Outputs: a reply dict. Errors: ValueError becomes 400."""
+    db_path = config["db_path"]
+    gets = ("welcome", "checklist", "cases")
+    posts = ("checklist", "slash", "notes", "burner_handoff", "case_type")
+    if action not in gets and action not in posts:
+        return _refused(404, "no such action")
+    if method == "GET" and action not in gets or method == "POST" and action not in posts:
+        return _refused(405, "that action does not take " + method, {"Allow": "GET" if action in gets else "POST"})
+    try:
+        if action == "welcome":
+            result = build_welcome(db_path)
+        elif action == "cases":
+            result = list_cases_by_type(db_path)
+        elif method == "GET":
+            _exact_keys(query, ("scope", "checklist_id"))
+            result = build_checklist_state(db_path, query["scope"], query["checklist_id"], _base_for(query["scope"], query["checklist_id"]))
+        elif action == "checklist":
+            _exact_keys(body, ("scope", "checklist_id", "event", "at"))
+            result = record_checklist_event(db_path, body["scope"], body["checklist_id"], body["event"], body["at"])
+        elif action == "slash":
+            _exact_keys(body, ("text",))
+            result = run_slash_command(db_path, body["text"])
+        elif action == "notes":
+            _exact_keys(body, ("case_id", "thread", "text", "at"))
+            result = add_thread_note(db_path, body["case_id"], body["thread"], body["text"], body["at"])
+        elif action == "burner_handoff":
+            _exact_keys(body, ("case_id", "settings"))
+            result = build_burner_handoff(db_path, body["case_id"], body["settings"])
+        else:
+            _exact_keys(body, ("case_id", "case_type", "at"))
+            result = record_case_type(db_path, body["case_id"], body["case_type"], body["at"])
+    except ValueError as error:
+        return _json_reply(400, {"status": "ERROR", "reason": str(error)})
+    return _json_reply(200, result)
+
+
+def _screen_request(config: dict, screen: dict, handlers: dict, method: str, rest: str, query: dict, body: dict | None) -> dict:
+    """Inputs: a plan entry, the handlers and the sub-request parts. Outputs: a reply dict. Errors: none raised."""
+    if not _screen_built(config, screen, handlers):
+        return _json_reply(404, {"status": "NOT_BUILT",
+                                 "reason": f"the {screen['title']} screen is not built yet (batch {screen['batch']})"})
+    sub = {"method": method, "path": rest, "query": query, "body": body}
+    try:
+        reply = handlers[screen["screen_id"]](config, sub)
+    except ValueError as error:
+        return _json_reply(400, {"status": "ERROR", "reason": str(error)})
+    except Exception:
+        return _json_reply(500, {"status": "ERROR", "reason": "internal error"})
+    headers = dict(reply["headers"])
+    headers.setdefault("X-Content-Type-Options", "nosniff")
+    headers.setdefault("Cache-Control", "no-store")
+    return {"http_status": reply["http_status"], "headers": headers, "body": reply["body"]}
+
+
+def handle_legal_request(config: dict, request: dict, handlers: dict | None = None) -> dict:
+    """Answer one request for the legal page, applying the local-server safety rules first.
+
+    Inputs: the config (db_path, ui_dir, port, optional settings), a request
+    {"method", "path", "headers", "body", "client_ip"} and an optional dict of screen id to handle_screen_request.
+    Outputs: {"http_status", "headers", "body"}.
+    Errors: none raised; every refusal is an HTTP reply (403, 405, 400, 413, 415) and an unexpected error is a 500.
+    """
+    handlers = handlers or {}
+    problem = _config_problem(config)
+    if problem:
+        return _refused(500, problem)
+    if not isinstance(request, dict) or not isinstance(request.get("path"), str):
+        return _refused(400, "the request needs a text path")
+    try:
+        return _answer(config, request, handlers)
+    except Exception:
+        return _json_reply(500, {"status": "ERROR", "reason": "internal error"})
+
+
+def _answer(config: dict, request: dict, handlers: dict) -> dict:
+    """Inputs: a checked config, a request and the handlers. Outputs: a reply dict. Errors: any error is caught by the caller."""
+    port = config["port"]
+    headers = _plain(request.get("headers"))
+    method = str(request.get("method", "")).upper()
+    if request.get("client_ip") != "127.0.0.1":
+        return _refused(403, "only this computer may call this server")
+    if headers.get("host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        return _refused(403, "the Host header is not this server's own address")
+    if method not in ("GET", "POST"):
+        return _refused(405, "this server only answers GET and POST", {"Allow": "GET, POST"})
+    raw_path, _mark, raw_query = request["path"].partition("?")
+    if _unsafe_path(raw_path) or any(ord(char) < 32 or ord(char) == 127 for char in raw_query):
+        return _refused(400, "unsafe path refused")
+    body = None
+    if method == "POST":
+        origin = headers.get("origin")
+        if origin is not None and origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+            return _refused(403, "the Origin header is not this server's own address")
+        if headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            return _refused(415, "a POST must be application/json")
+        data = _body_bytes(request.get("body"))
+        if len(data) > MAX_BODY_BYTES:
+            return _refused(413, "the body is over 65,536 bytes")
+        try:
+            body = json.loads(data.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        if not isinstance(body, dict):
+            return _refused(400, "the body must be one JSON object")
+    query = dict(parse_qsl(raw_query, keep_blank_values=True))
+    if raw_path == "/" and method == "GET":
+        return _serve_file(config, "index.html", handlers)
+    if raw_path == "/api/legal/screens":
+        if method != "GET":
+            return _refused(405, "this address only answers GET", {"Allow": "GET"})
+        screens = [{"screen_id": s["screen_id"], "title": s["title"], "tab": s["tab"], "batch": s["batch"],
+                    "built": _screen_built(config, s, handlers)} for s in SCREEN_PLAN]
+        return _json_reply(200, {"screens": screens})
+    if raw_path.startswith("/api/legal/"):
+        parts = raw_path[len("/api/legal/"):].split("/", 1)
+        first, rest = parts[0], "/" + (parts[1] if len(parts) > 1 else "")
+        if first == "app":
+            return _app_action(config, method, rest.lstrip("/"), query, body)
+        for screen in SCREEN_PLAN:
+            if screen["screen_id"] == first:
+                return _screen_request(config, screen, handlers, method, rest, query, body)
+        return _refused(404, "no such screen")
+    if method == "GET" and raw_path.startswith("/") and "/" not in raw_path[1:]:
+        return _serve_file(config, raw_path[1:], handlers)
+    return _refused(404, "no such address")
+
+
+# ---------------------------------------------------------------- UI-1-03
+
+def _base_for(scope: str, checklist_id: str) -> tuple:
+    """Inputs: a scope and a checklist id. Outputs: the base items for that list. Errors: none."""
+    return PRINCIPAL_CHECKLIST if scope == "APP" and checklist_id == "principal" else ()
+
+
+def _check_scope(conn, scope: object) -> str:
+    """Inputs: a connection and a scope. Outputs: the scope. Errors: UI_BAD_SCOPE."""
+    if scope == "APP" or _matter_exists(conn, scope):
+        return scope
+    raise _error("UI_BAD_SCOPE", "the scope must be APP or a registered matter id")
+
+
+def _check_checklist_id(checklist_id: object) -> str:
+    """Inputs: a checklist id. Outputs: the id. Errors: UI_BAD_CHECKLIST."""
+    if not isinstance(checklist_id, str) or not _ID_PATTERN.match(checklist_id):
+        raise _error("UI_BAD_CHECKLIST", "a checklist id is 1 to 40 letters, digits, dot, underscore or hyphen")
+    return checklist_id
+
+
+def _check_base(base_items: object) -> tuple:
+    """Inputs: base items. Outputs: the same tuple. Errors: UI_BAD_CHECKLIST."""
+    if not isinstance(base_items, tuple) or any(
+            not isinstance(item, tuple) or len(item) != 2 or not all(isinstance(part, str) for part in item)
+            for item in base_items):
+        raise _error("UI_BAD_CHECKLIST", "base items must be a tuple of (item_id, text) pairs")
+    return base_items
+
+
+def _new_state(base_items: tuple) -> dict:
+    """Inputs: base items. Outputs: an empty replay state. Errors: none."""
+    return {"order": [item_id for item_id, _ in base_items], "text": dict(base_items),
+            "known": {item_id for item_id, _ in base_items}, "removed": set(), "done": set(), "retired": False}
+
+
+def _apply_event(state: dict, event: object) -> None:
+    """Check one event against the state and apply it.
+
+    Inputs: a replay state and an event {"kind", "item_id", "text"}.
+    Outputs: none (the state changes).
+    Errors: UI_BAD_EVENT; UI_NOT_CLERK when added or edited text predicts or advises.
+    """
+    if not isinstance(event, dict) or set(event) != {"kind", "item_id", "text"}:
+        raise _error("UI_BAD_EVENT", "an event is exactly kind, item_id and text")
+    kind, item_id, text = event["kind"], event["item_id"], event["text"]
+    if kind not in _EVENT_KINDS or not isinstance(item_id, str) or not isinstance(text, str):
+        raise _error("UI_BAD_EVENT", "unknown kind, or item_id and text are not text")
+    if state["retired"]:
+        raise _error("UI_BAD_EVENT", "the list is retired; no event may follow")
+    if kind in ("RESET", "RETIRE"):
+        if item_id or text:
+            raise _error("UI_BAD_EVENT", f"{kind} takes an empty item_id and text")
+        if kind == "RESET":
+            state["done"].clear()
+        else:
+            state["retired"] = True
+        return
+    if kind == "ADD":
+        if not _ID_PATTERN.match(item_id) or item_id in state["known"]:
+            raise _error("UI_BAD_EVENT", "ADD needs a new item id of 1 to 40 letters, digits, dot, underscore or hyphen")
+    elif item_id not in state["known"] or item_id in state["removed"]:
+        raise _error("UI_BAD_EVENT", f"{kind} needs an existing item")
+    if kind in ("ADD", "EDIT"):
+        if not 1 <= len(text) <= 300 or not text.strip():
+            raise _error("UI_BAD_EVENT", "the text must be 1 to 300 characters")
+        if clerk.check_clerk_text(text)["status"] != "CLERK_SAFE":
+            raise _error("UI_NOT_CLERK", "the text predicts an outcome, profiles a judge or gives advice")
+        if kind == "ADD":
+            state["order"].append(item_id)
+            state["known"].add(item_id)
+        state["text"][item_id] = text
+        return
+    if text:
+        raise _error("UI_BAD_EVENT", f"{kind} takes an empty text")
+    if kind == "REMOVE":
+        state["removed"].add(item_id)
+        state["done"].discard(item_id)
+    elif kind == "TICK":
+        state["done"].add(item_id)
+    else:
+        state["done"].discard(item_id)
+
+
+def _state_result(state: dict, checklist_id: str, scope: str) -> dict:
+    """Inputs: a replay state, a checklist id and a scope. Outputs: the public state dict. Errors: none."""
+    items = [{"item_id": i, "text": state["text"][i], "done": i in state["done"]}
+             for i in state["order"] if i not in state["removed"]]
+    lines = [f"Checklist {checklist_id} ({scope})" + (" - retired" if state["retired"] else "")]
+    lines += [("[x] " if item["done"] else "[ ] ") + item["text"] for item in items]
+    lines += ["", core.LEGAL_INFORMATION_NOTICE]
+    return {"items": items, "done_count": sum(1 for item in items if item["done"]), "total": len(items),
+            "retired": state["retired"], "print_text": "\n".join(lines)}
+
+
+def _replay(conn, scope: str, checklist_id: str, base_items: tuple) -> dict:
+    """Inputs: a connection, a scope, an id and base items. Outputs: the replay state. Errors: UI_BAD_EVENT."""
+    state = _new_state(base_items)
+    rows = conn.execute("SELECT kind, item_id, text FROM ui_checklist_events WHERE scope = ? AND checklist_id = ? "
+                        "ORDER BY event_id", (scope, checklist_id)).fetchall()
+    for kind, item_id, text in rows:
+        _apply_event(state, {"kind": kind, "item_id": item_id, "text": text})
+    return state
+
+
+def record_checklist_event(db_path: str, scope: str, checklist_id: str, event: dict, at: str,
+                           base_items: tuple | None = None) -> dict:
+    """Add one event to a checklist's add-only history and return the new state.
+
+    Inputs: a database path, a scope (APP or a registered matter id), a checklist id, an event
+    {"kind", "item_id", "text"} (ADD, EDIT, REMOVE, TICK, UNTICK, RESET or RETIRE), a time with an offset and
+    optional base items (the principal list is used for APP and principal).
+    Outputs: the state of build_checklist_state plus "event_id".
+    Errors: UI_BAD_SCOPE, UI_BAD_CHECKLIST, UI_BAD_EVENT, UI_NOT_CLERK, UI_BAD_TIME.
+    """
+    checklist_id = _check_checklist_id(checklist_id)
+    base = _check_base(_base_for(scope, checklist_id) if base_items is None else base_items)
+    with closing(_open(db_path)) as conn:
+        _check_scope(conn, scope)
+        _check_time(at)
+        state = _replay(conn, scope, checklist_id, base)
+        _apply_event(state, event)
+        cursor = conn.execute("INSERT INTO ui_checklist_events (scope, checklist_id, kind, item_id, text, at) "
+                              "VALUES (?, ?, ?, ?, ?, ?)",
+                              (scope, checklist_id, event["kind"], event["item_id"], event["text"], at))
+        conn.commit()
+        result = _state_result(state, checklist_id, scope)
+        result["event_id"] = cursor.lastrowid
+        return result
+
+
+def build_checklist_state(db_path: str, scope: str, checklist_id: str, base_items: tuple = ()) -> dict:
+    """Replay a checklist's events over its base items.
+
+    Inputs: a database path, a scope, a checklist id and base items, a tuple of (item_id, text) pairs that are never stored.
+    Outputs: {"items": [{"item_id", "text", "done"}], "done_count", "total", "retired", "print_text"}.
+    Errors: UI_BAD_SCOPE, UI_BAD_CHECKLIST, UI_BAD_EVENT.
+    """
+    checklist_id = _check_checklist_id(checklist_id)
+    base = _check_base(base_items)
+    with closing(_open(db_path)) as conn:
+        _check_scope(conn, scope)
+        return _state_result(_replay(conn, scope, checklist_id, base), checklist_id, scope)
+
+
+def build_welcome(db_path: str) -> dict:
+    """Build the welcome: instruction set, walkthrough, principal checklist, slash commands and notice.
+
+    Inputs: a database path.
+    Outputs: {"instruction_set", "walkthrough", "principal_checklist", "slash_commands", "notice"}.
+    Errors: ValueError if the database path is bad.
+    """
+    return {
+        "instruction_set": list(INSTRUCTION_SET),
+        "walkthrough": [dict(step) for step in WALKTHROUGH],
+        "principal_checklist": build_checklist_state(db_path, "APP", "principal", PRINCIPAL_CHECKLIST),
+        "slash_commands": list(SLASH_COMMANDS),
+        "notice": core.LEGAL_INFORMATION_NOTICE,
+    }
+
+
+def run_slash_command(db_path: str, text: str) -> dict:
+    """Answer a slash command such as /features or /route.
+
+    Inputs: a database path and the command text.
+    Outputs: {"command", "open_tab", "open_screen", "text"}.
+    Errors: UI_UNKNOWN_COMMAND for any other text.
+    """
+    command = " ".join(text.split()).lower() if isinstance(text, str) else ""
+    if command not in SLASH_COMMANDS:
+        raise _error("UI_UNKNOWN_COMMAND", "try /features, /checklist, /route, /creator, /forms, /guide, /review or /control panel")
+    if command == "/features":
+        built = build_screen_handlers()
+        lines = [f"{s['title']}: " + ("built" if s["screen_id"] in built else "not built") for s in SCREEN_PLAN]
+        return {"command": command, "open_tab": "main", "open_screen": "", "text": "\n".join(lines)}
+    if command == "/checklist":
+        state = build_checklist_state(db_path, "APP", "principal", PRINCIPAL_CHECKLIST)
+        return {"command": command, "open_tab": "main", "open_screen": "", "text": state["print_text"]}
+    if command == "/control panel":
+        return {"command": command, "open_tab": "main", "open_screen": "",
+                "text": "The control panel is the APCCS app. Open it from its own home-screen icon; the two projects stay separate."}
+    screen = next(s for s in SCREEN_PLAN if "/" + s["screen_id"] == command)
+    return {"command": command, "open_tab": screen["tab"], "open_screen": screen["screen_id"],
+            "text": f"Opening the {screen['title']} screen."}
+
+
+# ---------------------------------------------------------------- UI-1-04
+
+def add_thread_note(db_path: str, case_id: str, thread: str, text: str, at: str) -> dict:
+    """Keep one note in the MAIN or BURNER thread of a matter (add-only).
+
+    Inputs: a database path, a registered matter id, MAIN or BURNER, note text of 1 to 4,000 characters and a time with an offset.
+    Outputs: {"note_id", "thread", "count_in_thread"}.
+    Errors: UI_BAD_THREAD, UI_BAD_NOTE, UI_UNKNOWN_MATTER, UI_BAD_TIME.
+    """
+    if thread not in ("MAIN", "BURNER"):
+        raise _error("UI_BAD_THREAD", "the thread must be MAIN or BURNER")
+    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+        raise _error("UI_BAD_NOTE", "a note is 1 to 4,000 characters")
+    _check_time(at)
+    with closing(_open(db_path)) as conn:
+        if not _matter_exists(conn, case_id):
+            raise _error("UI_UNKNOWN_MATTER", "that matter is not registered")
+        cursor = conn.execute("INSERT INTO ui_thread_notes (case_id, thread, text, text_sha256, at) VALUES (?, ?, ?, ?, ?)",
+                              (case_id, thread, text, hashlib.sha256(text.encode("utf-8")).hexdigest(), at))
+        conn.commit()
+        count = conn.execute("SELECT COUNT(*) FROM ui_thread_notes WHERE case_id = ? AND thread = ?", (case_id, thread)).fetchone()[0]
+        return {"note_id": cursor.lastrowid, "thread": thread, "count_in_thread": count}
+
+
+def build_burner_handoff(db_path: str, case_id: str, settings: dict) -> dict:
+    """Build the text a person pastes into a separate chat for side questions.
+
+    Inputs: a database path, a registered matter id and settings, {} or {"max_tokens": a whole number from 500 to 100000}
+    (default 8000). The size estimate is characters divided by 4, rounded up. Over the limit the oldest burner notes go first.
+    Outputs: {"status": "READY", "text", "text_sha256", "tokens_estimate", "left_out", "ai_used": False}. Nothing is sent anywhere.
+    Errors: UI_BAD_SETTINGS, UI_UNKNOWN_MATTER.
+    """
+    if not isinstance(settings, dict) or set(settings) - {"max_tokens"}:
+        raise _error("UI_BAD_SETTINGS", "settings is {} or {\"max_tokens\": a whole number}")
+    limit = settings.get("max_tokens", 8000)
+    if type(limit) is not int or not 500 <= limit <= 100000:
+        raise _error("UI_BAD_SETTINGS", "max_tokens is a whole number from 500 to 100000")
+    with closing(_open(db_path)) as conn:
+        if not _matter_exists(conn, case_id):
+            raise _error("UI_UNKNOWN_MATTER", "that matter is not registered")
+        notes = conn.execute("SELECT note_id, text FROM ui_thread_notes WHERE case_id = ? AND thread = 'BURNER' "
+                             "ORDER BY note_id", (case_id,)).fetchall()
+    left_out = []
+    kept = list(notes)
+    while True:
+        lines = list(INSTRUCTION_SET) + ["", f"Burner notes for matter {case_id}:"]
+        lines += [f"Note {note_id}: {text}" for note_id, text in kept]
+        lines += ["", "Main-thread notes are left out on purpose.", core.LEGAL_INFORMATION_NOTICE]
+        text = "\n".join(lines)
+        tokens = -(-len(text) // 4)
+        if tokens <= limit or not kept:
+            break
+        left_out.append(kept.pop(0)[0])
+    return {"status": "READY", "text": text, "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "tokens_estimate": tokens, "left_out": left_out, "ai_used": False}
+
+
+def _current_types(conn) -> dict:
+    """Inputs: a connection. Outputs: {matter id: newest case type}. Errors: none."""
+    current = {}
+    for case_id, case_type in conn.execute("SELECT case_id, case_type FROM ui_case_types ORDER BY row_id"):
+        current[case_id] = case_type
+    return current
+
+
+def record_case_type(db_path: str, case_id: str, case_type: str, at: str) -> dict:
+    """Give a matter a case type of the person's own naming (add-only; the newest row is current).
+
+    Inputs: a database path, a registered matter id, a type of 1 to 40 characters and a time with an offset.
+    Outputs: {"row_id", "case_id", "case_type"}.
+    Errors: UI_BAD_TYPE (empty, too long, or an 11th distinct current type), UI_UNKNOWN_MATTER, UI_BAD_TIME.
+    """
+    if not isinstance(case_type, str) or not case_type.strip() or len(case_type.strip()) > 40:
+        raise _error("UI_BAD_TYPE", "a case type is 1 to 40 characters")
+    case_type = case_type.strip()
+    _check_time(at)
+    with closing(_open(db_path)) as conn:
+        if not _matter_exists(conn, case_id):
+            raise _error("UI_UNKNOWN_MATTER", "that matter is not registered")
+        current = _current_types(conn)
+        current[case_id] = case_type
+        if len(set(current.values())) > 10:
+            raise _error("UI_BAD_TYPE", "at most 10 different case types are kept")
+        cursor = conn.execute("INSERT INTO ui_case_types (case_id, case_type, at) VALUES (?, ?, ?)", (case_id, case_type, at))
+        conn.commit()
+        return {"row_id": cursor.lastrowid, "case_id": case_id, "case_type": case_type}
+
+
+def list_cases_by_type(db_path: str) -> dict:
+    """List every registered matter under exactly one case type, types in alphabetical order.
+
+    Inputs: a database path.
+    Outputs: {"types": [{"case_type", "cases": [{"case_id", "title", "court_level"}]}], "untyped": [...]}.
+    Errors: ValueError if the database path is bad.
+    """
+    with closing(_open(db_path)) as conn:
+        current = _current_types(conn)
+        matters = conn.execute("SELECT matter_id, title, court_level FROM matters ORDER BY matter_id").fetchall()
+    groups: dict = {}
+    untyped = []
+    for matter_id, title, court_level in matters:
+        entry = {"case_id": matter_id, "title": title, "court_level": court_level}
+        if matter_id in current:
+            groups.setdefault(current[matter_id], []).append(entry)
+        else:
+            untyped.append(entry)
+    return {"types": [{"case_type": name, "cases": groups[name]} for name in sorted(groups)], "untyped": untyped}
+
+
+# ---------------------------------------------------------------- UI-1-05
+
+def _load_screen_modules() -> dict:
+    """Import each planned screen module by its exact name. Inputs: none. Outputs: {screen id: module or None}. Errors: ImportError other than a missing screen module."""
+    found: dict = {}
+    try:
+        import uclrcde_ui_route as route_module
+        found["route"] = route_module
+    except ModuleNotFoundError as error:
+        if error.name != "uclrcde_ui_route":
+            raise
+    try:
+        import uclrcde_ui_creator as creator_module
+        found["creator"] = creator_module
+    except ModuleNotFoundError as error:
+        if error.name != "uclrcde_ui_creator":
+            raise
+    try:
+        import uclrcde_ui_forms as forms_module
+        found["forms"] = forms_module
+    except ModuleNotFoundError as error:
+        if error.name != "uclrcde_ui_forms":
+            raise
+    try:
+        import uclrcde_ui_guide as guide_module
+        found["guide"] = guide_module
+    except ModuleNotFoundError as error:
+        if error.name != "uclrcde_ui_guide":
+            raise
+    try:
+        import uclrcde_ui_review as review_module
+        found["review"] = review_module
+    except ModuleNotFoundError as error:
+        if error.name != "uclrcde_ui_review":
+            raise
+    return found
+
+
+def build_screen_handlers() -> dict:
+    """Find the screen modules that exist and collect their request handlers.
+
+    Inputs: none.
+    Outputs: {screen_id: handle_screen_request} for each planned screen whose module exists.
+    Errors: UI_BAD_SCREEN when a module's SCREEN_ID is not its planned id or it has no handle_screen_request function;
+    any import error other than the planned module being absent is raised unchanged.
+    """
+    modules = _load_screen_modules()
+    handlers = {}
+    for screen in SCREEN_PLAN:
+        module = modules.get(screen["screen_id"])
+        if module is None:
+            continue
+        try:
+            module_id, handler = module.SCREEN_ID, module.handle_screen_request
+        except AttributeError:
+            raise _error("UI_BAD_SCREEN", f"{screen['module']} needs SCREEN_ID and handle_screen_request") from None
+        if module_id != screen["screen_id"] or not inspect.isfunction(handler):
+            raise _error("UI_BAD_SCREEN", f"{screen['module']} does not match its plan entry")
+        handlers[screen["screen_id"]] = handler
+    return handlers
+
+
+def _make_handler(config: dict, handlers: dict):
+    """Inputs: the config and the handlers. Outputs: a request handler class. Errors: none."""
+
+    class LegalRequestHandler(BaseHTTPRequestHandler):
+        """Passes each HTTP request to handle_legal_request. Inputs: HTTP requests. Outputs: replies. Errors: none."""
+
+        def _serve(self) -> None:
+            """Answer the request. Inputs: none. Outputs: none. Errors: OSError if the client has gone away."""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            body = self.rfile.read(min(max(length, 0), MAX_BODY_BYTES + 1)) if length > 0 else b""
+            reply = handle_legal_request(config, {
+                "method": self.command, "path": self.path, "headers": dict(self.headers.items()),
+                "body": body, "client_ip": self.client_address[0]}, handlers)
+            data = reply["body"] if isinstance(reply["body"], bytes) else str(reply["body"]).encode("utf-8")
+            self.send_response(reply["http_status"])
+            for name, value in reply["headers"].items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.connection.sendall(data)
+
+        do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _serve
+
+        def log_message(self, format: str, *args: object) -> None:
+            """Keep the console quiet. Inputs: a format and arguments. Outputs: none. Errors: none."""
+
+    return LegalRequestHandler
+
+
+def run_legal_server(config: dict, host: str = "127.0.0.1", port: int = 8530,
+                     ready_event: threading.Event | None = None) -> None:
+    """Run the legal page server on this computer only, until shutdown or a keyboard interrupt.
+
+    Inputs: a config with db_path and ui_dir (config["port"] is set to the port really used), a host (127.0.0.1 or
+    localhost), a port from 0 to 65535 (0 picks a free one) and an optional Event that gets server_port and server
+    attributes before it is set.
+    Outputs: none.
+    Errors: UI_HOST_REFUSED, UI_BAD_PORT, UI_BAD_CONFIG, raised before any socket is opened.
+    """
+    if host not in ALLOWED_HOSTS:
+        raise _error("UI_HOST_REFUSED", "the server only listens on 127.0.0.1 or localhost")
+    if not isinstance(config, dict) or not config.get("db_path") or not config.get("ui_dir"):
+        raise _error("UI_BAD_CONFIG", "config needs db_path and ui_dir")
+    if type(port) is not int or not 0 <= port <= 65535:
+        raise _error("UI_BAD_PORT", "port must be a whole number from 0 to 65535")
+    handlers = build_screen_handlers()
+    server = ThreadingHTTPServer((host, port), _make_handler(config, handlers))
+    server.daemon_threads = True
+    config["port"] = server.server_address[1]
+    try:
+        if ready_event is not None:
+            ready_event.server_port = server.server_address[1]  # type: ignore[attr-defined]
+            ready_event.server = server  # type: ignore[attr-defined]
+            ready_event.set()
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
