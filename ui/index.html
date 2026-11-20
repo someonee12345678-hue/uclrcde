@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UCLRCDE legal workspace</title>
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+<h1>Legal workspace</h1>
+<button type="button" id="more" aria-controls="side" aria-expanded="false">More</button>
+</header>
+<p id="notice">Notice: this is procedural legal information, not legal advice. Check every step and deadline against the court's own rules, and speak to a lawyer, duty counsel or legal aid where you can.</p>
+<p id="status" role="status">Loading.</p>
+<div id="case-bar">
+<label for="case-id">Matter id (for notes and case types)</label>
+<input type="text" id="case-id" maxlength="40" autocomplete="off">
+</div>
+<nav id="tabs" aria-label="Workspace tabs">
+<button type="button" id="tabbtn-main" aria-controls="tab-main" aria-selected="true">Main</button>
+<button type="button" id="tabbtn-burner" aria-controls="tab-burner" aria-selected="false">Burner</button>
+<button type="button" id="tabbtn-prep" aria-controls="tab-prep" aria-selected="false">Legal prep</button>
+<button type="button" id="tabbtn-cases" aria-controls="tab-cases" aria-selected="false">Cases by type</button>
+</nav>
+<main>
+<section id="tab-main">
+<h2>Main</h2>
+<h3>Instructions for you and your chatbot</h3>
+<ol id="instruction-set"></ol>
+<h3>Step by step</h3>
+<ol id="walkthrough"></ol>
+<h3>Principal checklist</h3>
+<p id="checklist-count"></p>
+<ul id="principal-checklist"></ul>
+<h3>Main topic notes</h3>
+<label for="note-main">A note for the main topic</label>
+<textarea id="note-main" rows="3" maxlength="4000"></textarea>
+<button type="button" id="add-main">Add main note</button>
+<h3>Commands</h3>
+<label for="slash-input">Type a command such as /features</label>
+<input type="text" id="slash-input" maxlength="40" autocomplete="off">
+<button type="button" id="run-slash">Run command</button>
+<pre id="slash-output"></pre>
+</section>
+<section id="tab-burner" hidden>
+<h2>Burner</h2>
+<p>Side questions go here, so the main thread stays clean.</p>
+<label for="note-burner">A side question or note</label>
+<textarea id="note-burner" rows="3" maxlength="4000"></textarea>
+<button type="button" id="add-burner">Add burner note</button>
+<button type="button" id="build-handoff">Build hand-off text</button>
+<pre id="handoff-text"></pre>
+</section>
+<section id="tab-prep" hidden>
+<h2>Legal prep</h2>
+</section>
+<section id="tab-cases" hidden>
+<h2>Cases by type</h2>
+<label for="case-type">Case type for the matter above</label>
+<input type="text" id="case-type" maxlength="40" autocomplete="off">
+<button type="button" id="set-type">Set case type</button>
+<ul id="cases-list"></ul>
+</section>
+</main>
+<aside id="side" hidden>
+<h2>Side panel</h2>
+</aside>
+</body>
+</html>
