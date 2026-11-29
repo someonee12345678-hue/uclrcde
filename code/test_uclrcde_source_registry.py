@@ -555,6 +555,61 @@ class UclrcdeBatchSR2Tests(unittest.TestCase):
             registry.key_report(self.db, self.vault)
         self.assertEqual(outside.read_text(encoding="utf-8"), "synthetic-protected-file")
 
+    def test_sr_2_04_export_reloads_all_recorded_vaults_in_a_fresh_process(self):
+        import subprocess
+        import sys
+
+        second_key = "synthetic-second-vault-5376"
+        self.register(name=f"Synthetic index {self.secret} and {second_key}")
+        self.store()
+        second_vault = self.folder / "second-device"
+        registry.store_source_key(second_vault, "second-index", second_key)
+
+        run = subprocess.run(
+            [sys.executable, "-B", "-c",
+             "import sys; from uclrcde_source_registry import export_source_registry; "
+             "print(export_source_registry(sys.argv[1]))", str(self.db)],
+            cwd=Path(registry.__file__).parent, capture_output=True, text=True, timeout=5, check=True,
+        )
+        self.assertIn("Synthetic index ****8862 and ****5376", run.stdout)
+        self.assertNotIn(self.secret, run.stdout)
+        self.assertNotIn(second_key, run.stdout)
+        with closing(sqlite3.connect(self.db)) as conn:
+            rows = conn.execute("SELECT vault_path FROM source_key_vaults ORDER BY vault_path").fetchall()
+        self.assertEqual(rows, [(str(self.vault.resolve()),), (str(second_vault.resolve()),)])
+
+    def test_sr_2_04_masks_results_and_new_audit_rows_from_saved_vaults(self):
+        self.register(source_id=self.secret, needs_key=False, key_signup_url=None)
+        self.store()
+        with patch.object(registry, "_VAULTS", set()):
+            result = registry.gate_source_request(
+                self.db, self.secret, "look_up", True, _TODAY, self.clock, self.sleep,
+            )
+            self.assertEqual(result["would_send"]["source_id"], "****8862")
+            self.assertEqual(registry.key_report(self.db, self.vault)["sources"][0]["source_id"], self.source)
+        with closing(sqlite3.connect(self.db)) as conn:
+            rows = conn.execute("SELECT source_id, purpose, result FROM source_request_log").fetchall()
+        self.assertEqual(rows, [("****8862", "look_up", "ALLOWED")])
+
+    def test_sr_2_04_requires_explicit_registry_for_ambiguous_storage(self):
+        self.register()
+        other_db = self.folder / "other.db"
+        registry.export_source_registry(other_db)
+        with self.assertRaisesRegex(ValueError, "Pass db_path"):
+            self.store()
+        registry.store_source_key(self.vault, self.source, self.secret, db_path=other_db)
+        with closing(sqlite3.connect(other_db)) as conn:
+            paths = conn.execute("SELECT vault_path FROM source_key_vaults").fetchall()
+        self.assertEqual(paths, [(str(self.vault.resolve()),)])
+
+    def test_sr_2_04_refuses_export_when_a_recorded_key_cannot_be_read_safely(self):
+        self.register(name=f"Synthetic index {self.secret}")
+        self.store()
+        (self.vault / "keys" / f"{self.source}.key").chmod(0o644)
+        with patch.object(registry, "_VAULTS", set()), self.assertRaisesRegex(ValueError, "saved vault") as raised:
+            registry.export_source_registry(self.db)
+        self.assertNotIn(self.secret, str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
