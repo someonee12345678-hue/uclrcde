@@ -677,5 +677,373 @@ class UclrcdeBatchSR2Tests(unittest.TestCase):
         self.assertTrue(key_file.exists())
 
 
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import uclrcde_answer_gate as answer_gate
+import uclrcde_core as core
+import uclrcde_sources as sources
+
+
+class UclrcdeBatchSR3Tests(unittest.TestCase):
+    matter = "MATTER-SYNTH-SR3"
+    search_path = "/civix/search/complete/fullsearch"
+    document_path = "/civix/document/id/complete/synthetic-index/synthetic-doc-0/xml"
+    case_path = "/v1/caseBrowse/en/example-db/synthetic-case/"
+    key_path = "/v1/caseBrowse/en/"
+
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: A = L -> bridge")
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.db = self.folder / "synthetic.db"
+        self.vault = self.folder / "device"
+        self.key = "synthetic-device-example+&%9851"
+        self.now = datetime(2026, 11, 29, tzinfo=timezone.utc).timestamp()
+        self.enterContext(patch.object(registry, "_VAULTS", set()))
+        self.enterContext(patch.object(registry, "_OPENED_REGISTRIES", set()))
+        self.enterContext(patch.object(registry, "_RATE_STATE", {}))
+        self.responses = {}
+        self.requests = []
+        self.base_url = self.serve()
+        self.corrections = _SEED.with_name("uclrcde_sources_seed_corrections_2026-11-29.json")
+        registry.load_seed_sources(self.db, _SEED, "Example Writer")
+        self.versions = registry.load_seed_sources(self.db, self.corrections, "Example Writer")
+        core.init_uclrcde_db_and_register_matter(
+            self.db, self.matter, "Synthetic Orchard Matter", "BC", "Supreme Court", "APPLICANT"
+        )
+
+    def serve(self):
+        responses, requests = self.responses, self.requests
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                parts = urlsplit(self.path)
+                requests.append((parts.path, parse_qs(parts.query), self.headers.get("Authorization")))
+                status, body, headers = responses.get(parts.path, (404, b"", {}))
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}"
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def rows(self, sql):
+        with closing(sqlite3.connect(self.db)) as conn:
+            return conn.execute(sql).fetchall()
+
+    def register(self, source_id, **changes):
+        entry = next(entry for entry in registry._registry_entries(self.db) if entry["source_id"] == source_id)
+        return registry.register_source(self.db, {**entry, **changes}, "Example Writer")
+
+    def register_adapter(self, source_id, **changes):
+        return self.register(source_id, base_url=self.base_url.replace("http:", "https:"), **changes)
+
+    def store_key(self):
+        registry.store_source_key(self.vault, "canlii", self.key, db_path=self.db)
+
+    def lookup_bc(self, query="synthetic orchard & lanterns", approved=True, base_url=None, **options):
+        return registry.bc_laws_lookup(self.db, self.matter, query, approved, base_url or self.base_url,
+                                       self.clock, self.sleep, **options)
+
+    def lookup_case(self, reference=("example-db", "synthetic-case"), approved=True, base_url=None):
+        return registry.canlii_metadata_lookup(self.db, self.vault, reference, approved, base_url or self.base_url,
+                                               self.clock, self.sleep)
+
+    def check_key(self, base_url=None):
+        return registry.check_canlii_key(self.db, self.vault, base_url or self.base_url, self.clock, self.sleep)
+
+    def make_bc_document(self):
+        self.responses[self.document_path] = (200, b"""
+          <act:act xmlns:act="http://www.gov.bc.ca/2013/legislation/act"
+                   xmlns:bcl="http://www.gov.bc.ca/2013/bclegislation">
+            <act:title>Synthetic Orchard Charter</act:title>
+            <act:content><bcl:section><bcl:num>1</bcl:num>
+              <bcl:text>Store a <bcl:term>lantern</bcl:term> beside the synthetic orchard.</bcl:text>
+            </bcl:section></act:content>
+          </act:act>""", {})
+
+    def make_case_metadata(self, **changes):
+        metadata = {"databaseId": "example-db", "caseId": "synthetic-case", "title": "Jane Roe v John Doe",
+                    "decisionDate": "2026-10-05", "citation": "SYNTHETIC-CITATION-9851",
+                    "url": "http://canlii.ca/t/synthetic-case", "fullText": "Synthetic text that must stay out."}
+        self.responses[self.case_path] = (200, json.dumps({**metadata, **changes}).encode("utf-8"), {})
+
+    def test_sr_3_01_search_caps_hits_and_fetch_locks_one_selected_document(self):
+        self.register_adapter("bc-laws")
+        hits = "".join(
+            f"<doc><CIVIX_DOCUMENT_TITLE>Synthetic Act {n}</CIVIX_DOCUMENT_TITLE>"
+            f"<CIVIX_DOCUMENT_ID>synthetic-doc-{n}</CIVIX_DOCUMENT_ID>"
+            "<CIVIX_INDEX_ID>synthetic-index</CIVIX_INDEX_ID></doc>" for n in range(12)
+        )
+        self.responses[self.search_path] = (200, f"<results>{hits}</results>".encode("utf-8"), {})
+        self.make_bc_document()
+
+        search = self.lookup_bc()
+        self.assertEqual(search["status"], "OK")
+        self.assertEqual(len(search["hits"]), 10)
+        first = search["hits"][0]
+        self.assertEqual(first, {"title": "Synthetic Act 0", "CIVIX_DOCUMENT_ID": "synthetic-doc-0",
+                                 "CIVIX_INDEX_ID": "synthetic-index"})
+        self.assertEqual(self.rows("SELECT doc_id FROM source_documents"), [])
+        self.assertEqual(self.requests, [(self.search_path, {"q": ["synthetic orchard & lanterns"], "s": ["0"],
+                                                              "e": ["10"], "nFrag": ["1"], "lFrag": ["100"]}, None)])
+
+        document = (first["CIVIX_INDEX_ID"], first["CIVIX_DOCUMENT_ID"])
+        copied = self.lookup_bc(None, document=document)
+        self.assertEqual(copied["status"], "LOCKED")
+        doc_id = copied["document"]["doc_id"]
+        self.assertEqual(copied["document"]["required_notice"], BC_KPL_STATEMENT)
+        self.assertEqual(self.requests[-1], (self.document_path, {}, None))
+        self.assertEqual(self.rows("SELECT doc_id, case_id, raw_text FROM source_documents"), [
+            (doc_id, self.matter, "Synthetic Orchard Charter\n1\nStore a lantern beside the synthetic orchard.")
+        ])
+        self.assertEqual(self.rows("SELECT * FROM bc_laws_provenance"), [
+            (doc_id, *document, "Synthetic Orchard Charter", self.base_url.replace("http:", "https:") + self.document_path,
+             BC_KPL_STATEMENT, "2026-11-29T00:00:00+00:00")
+        ])
+        self.assertTrue(self.lookup_bc(None, document=document)["document"]["already_locked"])
+        self.assertEqual(self.rows("SELECT count(*) FROM bc_laws_provenance"), [(1,)])
+        self.assertEqual(self.rows("SELECT purpose, result FROM source_request_log ORDER BY rowid"),
+                         [("look_up", "ALLOWED"), ("store_copy", "ALLOWED"), ("store_copy", "ALLOWED")])
+
+    def test_sr_3_01_refuses_unsafe_input_and_unapproved_or_disallowed_requests(self):
+        self.register_adapter("bc-laws", allowed_uses=["look_up"])
+        self.assertEqual(self.lookup_bc(approved=False)["status"], "NEEDS_APPROVAL")
+        self.assertEqual(self.lookup_bc(document=("synthetic-index", "synthetic-doc-0"))["status"], "PURPOSE_NOT_ALLOWED")
+        for query in (None, " ", "person@example.com"):
+            with self.subTest(query=query):
+                self.assertEqual(self.lookup_bc(query)["status"], "REFUSED")
+        self.assertEqual(self.lookup_bc(document=("..", "synthetic-doc-0"))["status"], "REFUSED")
+        self.assertEqual(self.lookup_bc(base_url=self.base_url + "?q=synthetic")["status"], "REFUSED")
+        self.assertEqual(self.requests, [])
+
+    def test_sr_3_01_refuses_invalid_xml_and_document_type_declarations(self):
+        self.register_adapter("bc-laws")
+        self.responses[self.search_path] = (200, b"<results><doc></doc></results>", {})
+        self.assertEqual(self.lookup_bc()["status"], "FORMAT_ERROR")
+        xml = '<!DOCTYPE document [<!ENTITY sample "Synthetic entity">]><document><title>&sample;</title></document>'
+        self.responses[self.document_path] = (200, xml.encode("utf-16"), {})
+        self.assertEqual(self.lookup_bc(document=("synthetic-index", "synthetic-doc-0"))["status"], "FORMAT_ERROR")
+        self.assertEqual(self.rows("SELECT doc_id FROM source_documents"), [])
+
+    def test_sr_3_02_stores_one_cases_metadata_and_refuses_the_second_request_inside_the_window(self):
+        self.register_adapter("canlii", verified=True, limit_per_second=1)
+        self.store_key()
+        self.make_case_metadata()
+        looked_up = self.lookup_case(base_url=self.base_url + "/v1/")
+        self.assertEqual(looked_up["status"], "OK")
+        self.assertEqual(looked_up["metadata"], {"title": "Jane Roe v John Doe", "date": "2026-10-05",
+                                                 "citation": "SYNTHETIC-CITATION-9851",
+                                                 "url": "https://canlii.ca/t/synthetic-case"})
+        self.assertEqual(self.lookup_case()["status"], "RATE_LIMIT_REACHED")
+        self.assertEqual(self.now, datetime(2026, 11, 29, tzinfo=timezone.utc).timestamp())
+        self.assertEqual(self.requests, [(self.case_path, {"api_key": [self.key]}, None)])
+        stored = self.rows("SELECT * FROM canlii_case_metadata")
+        self.assertEqual(stored, [("example-db", "synthetic-case", "Jane Roe v John Doe", "2026-10-05",
+                                   "SYNTHETIC-CITATION-9851", "https://canlii.ca/t/synthetic-case",
+                                   "2026-11-29T00:00:00+00:00")])
+        self.assertEqual(self.rows("SELECT doc_id FROM source_documents"), [])
+        audit = self.rows("SELECT result, reason FROM source_request_log ORDER BY rowid")
+        self.assertEqual([result for result, _ in audit], ["ALLOWED", "RATE_LIMIT_REACHED"])
+        self.assertTrue(all(self.case_path in reason and "?" not in reason for _, reason in audit))
+        self.assertNotIn(self.key, repr((looked_up, stored, audit)))
+        self.now += 1
+        self.assertEqual(self.lookup_case()["status"], "OK")
+        self.assertEqual(self.rows("SELECT count(*) FROM canlii_case_metadata"), [(1,)])
+
+    def test_sr_3_02_checks_the_key_with_one_gated_database_list_request_per_attempt(self):
+        self.register_adapter("canlii", verified=True)
+        self.assertEqual(self.check_key()["status"], "KEY_REJECTED")
+        self.assertEqual(self.requests, [])
+        self.store_key()
+        for http_status, expected in ((200, "KEY_OK"), (401, "KEY_REJECTED"), (429, "LIMIT_REACHED"),
+                                      (302, "UNREACHABLE")):
+            with self.subTest(http_status=http_status):
+                self.responses[self.key_path] = (http_status, b"{}", {"Location": self.case_path})
+                checked = self.check_key()
+                self.assertEqual(checked["status"], expected)
+                self.assertFalse(checked["encrypted"])
+                report = registry.key_report(self.db, self.vault)["sources"][0]
+                self.assertEqual(report["last_result"], expected)
+                self.assertEqual(report["last_checked_at"], checked["checked_at"])
+        self.assertEqual(self.requests, [(self.key_path, {"api_key": [self.key]}, None)] * 4)
+        log = self.rows("SELECT reason FROM source_request_log")
+        self.assertTrue(all(self.key_path in reason for (reason,) in log))
+        self.assertNotIn(self.key, repr(log))
+        self.assertNotIn("api_key", repr(log))
+
+    def test_sr_3_02_refuses_unverified_and_unapproved_calls_and_unsafe_endpoints(self):
+        self.register_adapter("canlii")
+        self.store_key()
+        self.assertEqual(self.lookup_case()["status"], "NOT_VERIFIED")
+        self.register_adapter("canlii", verified=True, limit_per_second=1)
+        self.assertEqual(self.lookup_case(approved=False)["status"], "NEEDS_APPROVAL")
+        self.assertEqual(self.lookup_case(("example-db", "../synthetic-case"))["status"], "REFUSED")
+        for base_url in (self.base_url + "/other", self.base_url + "?api_key=" + self.key,
+                         self.base_url.replace("127.0.0.1", "localhost"), "https://example.invalid/"):
+            with self.subTest(base_url=base_url):
+                result = self.lookup_case(base_url=base_url)
+                self.assertEqual(result["status"], "REFUSED")
+                self.assertNotIn(self.key, repr(result))
+        self.assertEqual(self.requests, [])
+        self.make_case_metadata()
+        self.assertEqual(self.lookup_case()["status"], "OK")
+
+    def test_sr_3_02_blocks_reflected_keys_and_wrong_case_metadata(self):
+        self.register_adapter("canlii", verified=True)
+        self.store_key()
+        keyed_url = "https://api.canlii.org" + self.case_path + "?" + urlencode({"api_key": self.key})
+        for changes in ({"title": keyed_url}, {"url": keyed_url}, {"caseId": "different-synthetic-case"},
+                        {"decisionDate": "2026-02-30"}):
+            with self.subTest(changes=changes):
+                self.make_case_metadata(**changes)
+                result = self.lookup_case()
+                self.assertEqual(result["status"], "FORMAT_ERROR")
+                self.assertNotIn(keyed_url, repr(result))
+                self.assertNotIn(self.key, repr(result))
+        self.assertEqual(self.rows("SELECT name FROM sqlite_schema WHERE name = 'canlii_case_metadata'"), [])
+        audit = self.rows("SELECT * FROM source_request_log")
+        self.assertNotIn("api_key", repr(audit))
+        self.assertNotIn(self.key, repr(audit))
+
+    def test_sr_3_03_corrections_are_new_versions_and_court_links_keep_case_name_local(self):
+        self.assertEqual(self.versions, dict.fromkeys(("bc-courts", "bc-provincial-court", "justice-laws",
+                                                      "justice-laws-xml"), 2))
+        report = registry.export_source_registry(self.db)
+        for url in ("https://www.bccourts.ca/Privacy%20Statement.html", "https://provincialcourt.bc.ca/website-terms-use",
+                    "https://github.com/justicecanada/laws-lois-xml/blob/main/LICENSE.md"):
+            self.assertIn(url, report)
+        blocks = {block.splitlines()[0]: block for block in report.split("\n\n")}
+        self.assertIn("Access: data_feed", blocks["Justice Laws (justice-laws)"])
+        self.assertIn("Verified: yes", blocks["Justice Canada Acts and Regulations XML (justice-laws-xml)"])
+
+        name = "Jane Roe v John Doe & synthetic orchard"
+        higher_court = registry.court_link_out("bc-courts", name)
+        provincial_court = registry.court_link_out("bc-provincial-court", name, db_path=self.db)
+        self.assertEqual(higher_court["search_url"], "https://www.bccourts.ca/search_judgments.aspx")
+        self.assertEqual(higher_court["terms_url"], "https://www.bccourts.ca/Privacy%20Statement.html")
+        self.assertEqual(provincial_court["search_url"], "https://provincialcourt.bc.ca/judgments-decisions")
+        self.assertEqual(provincial_court["decisions_url"], "https://www.canlii.org/en/bc/bcpc/")
+        for link in (higher_court, provincial_court):
+            self.assertEqual((link["status"], link["case_name"]), ("LINK_OUT_ONLY", name))
+            self.assertIn("Automated downloads", link["reason"])
+            self.assertNotIn("?", link["search_url"])
+        self.assertEqual(self.register("bc-courts", terms_url="https://www.bccourts.ca/synthetic-terms"), 3)
+        latest = registry.court_link_out("bc-courts", name, db_path=self.db)
+        self.assertEqual(latest["terms_url"], "https://www.bccourts.ca/synthetic-terms")
+        self.assertEqual(self.requests, [])
+
+    def test_sr_3_03_refuses_an_unknown_court_or_blank_case_name(self):
+        self.assertEqual(registry.court_link_out("canlii", "Jane Roe")['status'], "REFUSED")
+        self.assertEqual(registry.court_link_out("bc-courts", " \n")['status'], "REFUSED")
+        self.assertEqual(self.requests, [])
+
+    def test_sr_3_04_orders_ready_links_and_key_signup_by_need(self):
+        self.register("a2aj", verified=True)
+        self.register("canlii", verified=True)
+        metadata = registry.best_available_route(self.db, self.vault, "case_metadata", _TODAY)["routes"]
+        self.assertEqual([(route["source_id"], route["status"]) for route in metadata], [
+            ("a2aj", "READY"), ("bc-courts", "LINK_OUT_ONLY"), ("bc-provincial-court", "LINK_OUT_ONLY"),
+            ("canlii", "NEEDS_KEY"),
+        ])
+        self.assertIn("feedback", metadata[-1]["key_signup_url"])
+        self.assertIn("save it on this device", metadata[-1]["signup_step"])
+        self.store_key()
+        with_key = registry.best_available_route(self.db, self.vault, "case_metadata", _TODAY)["routes"]
+        self.assertEqual((with_key[0]["source_id"], with_key[0]["status"]), ("canlii", "READY"))
+        for need in ("case_text", "court_judgment"):
+            routes = registry.best_available_route(self.db, self.vault, need, _TODAY)["routes"]
+            self.assertTrue(any(route["status"] == "LINK_OUT_ONLY" for route in routes))
+            self.assertNotIn("canlii", [route["source_id"] for route in routes])
+        statutes = registry.best_available_route(self.db, None, "statute", _TODAY)["routes"]
+        self.assertEqual((statutes[0]["source_id"], statutes[0]["status"], statutes[0]["needs_key"]),
+                         ("bc-laws", "READY", False))
+        self.assertIn("justice-laws-xml", [route["source_id"] for route in statutes if route["status"] == "READY"])
+        self.assertEqual(self.requests, [])
+
+    def test_sr_3_04_refuses_bad_needs_and_keeps_manual_links_when_terms_are_stale(self):
+        for need, today in (("bulk", _TODAY), ("statute", "2026-02-30")):
+            self.assertEqual(registry.best_available_route(self.db, None, need, today)["status"], "REFUSED")
+        stale = registry.best_available_route(self.db, None, "statute", "2027-11-29")["routes"]
+        self.assertEqual([(route["source_id"], route["status"]) for route in stale],
+                         [("bc-laws", "LINK_OUT_ONLY"), ("justice-laws", "LINK_OUT_ONLY")])
+        self.assertEqual(self.requests, [])
+
+    def test_sr_3_05_labels_real_answer_gate_output_from_each_provenance_table(self):
+        self.register_adapter("bc-laws")
+        self.make_bc_document()
+        bc = self.lookup_bc(document=("synthetic-index", "synthetic-doc-0"))["document"]["doc_id"]
+        a2aj, federal = "SYNTHETIC-A2AJ", "SYNTHETIC-JUSTICE"
+        text = "Store a lantern beside the synthetic orchard."
+        for doc_id in (a2aj, federal):
+            core.ingest_and_lock_legal_source_document(self.db, self.matter, doc_id, doc_id, text, "MADE_UP")
+        sources._ensure_tables(self.db)
+        with closing(core.open_uclrcde_db(self.db)) as conn, conn:
+            conn.execute(sources._OFFICIAL_LAW_PROVENANCE_SCHEMA)
+            conn.execute("INSERT INTO source_provenance VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                a2aj, "SYNTHETIC-CITATION", "SYNTHETIC-DATASET", "https://example.invalid/source", "Synthetic terms",
+                "{}", 0, "Synthetic unofficial copy notice.", "2026-11-26T00:00:00+00:00",
+            ))
+            conn.execute("INSERT INTO official_law_provenance VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                federal, "SYNTHETIC-CHAPTER", "Synthetic Act", "1", "2026-11-25", None,
+                "https://example.invalid/federal", "https://example.invalid/federal.xml",
+                sources.OPEN_GOVERNMENT_LICENCE_CANADA, "2026-11-27T00:00:00+00:00",
+            ))
+        search = answer_gate.run_search_request(self.db, self.matter,
+                                                {"question": "Where is the lantern stored?", "phrases": ["lantern"]}, {})
+        answer = answer_gate.label_answer(self.db, self.matter, search, {
+            "text": text, "quotes": [{"doc_id": doc_id, "quote": text} for doc_id in (bc, a2aj, federal)], "made_by": "PERSON",
+        })
+        self.assertEqual(answer["label"], "VERIFIED")
+        labeled = registry.label_answer_sources(answer, self.db)
+        self.assertEqual(labeled["answer_text"], text)
+        self.assertEqual(labeled["notice"], core.LEGAL_INFORMATION_NOTICE)
+        self.assertNotIn("source_labels", answer)
+        labels = labeled["source_labels"]
+        self.assertEqual([(label["doc_id"], label["source_name"], label["access"], label["verified"]) for label in labels], [
+            (bc, "BC Laws", "api", True), (a2aj, "A2AJ", "api", False), (federal, "Justice Laws", "data_feed", False),
+        ])
+        self.assertEqual([label["fetched_at"] for label in labels],
+                         [f"2026-11-{day}T00:00:00+00:00" for day in (29, 26, 27)])
+        self.assertEqual(labels[0]["required_notice"], BC_KPL_STATEMENT)
+        self.assertEqual(labels[1]["required_notice"], "Synthetic unofficial copy notice.")
+        self.assertIn(sources.OPEN_GOVERNMENT_LICENCE_CANADA, labels[2]["required_notice"])
+
+    def test_sr_3_05_refuses_a_missing_label_in_either_citation_field(self):
+        doc_id = "SYNTHETIC-UNLABELED"
+        text = "A lantern marks the synthetic orchard."
+        core.ingest_and_lock_legal_source_document(self.db, self.matter, doc_id, "Synthetic Note", text, "MADE_UP")
+        search = answer_gate.run_search_request(self.db, self.matter,
+                                                {"question": "What marks the orchard?", "phrases": ["lantern"]}, {})
+        answer = answer_gate.label_answer(self.db, self.matter, search)
+        self.assertEqual(answer["label"], "VERIFIED")
+        self.assertEqual(registry.label_answer_sources(None, self.db)["status"], "REFUSED")
+        for field in ("source_doc_ids", "quotes"):
+            refused = registry.label_answer_sources({**answer, field: []}, self.db)
+            self.assertEqual((refused["status"], refused["label"]), ("REFUSED", "REFUSED"))
+            self.assertIsNone(refused["answer_text"])
+            self.assertIn(doc_id, refused["reason"])
+            self.assertNotIn(text, repr(refused))
+        self.assertEqual(self.requests, [])
+
+
 if __name__ == "__main__":
     unittest.main()
