@@ -1209,6 +1209,7 @@ class UclrcdeBatchSR4Tests(unittest.TestCase):
         ])
 
     def test_sr_4_02_creates_a_clean_archive_and_returns_its_digest_and_members(self):
+        self.seed()
         target = self.folder / "clean.zip"
         result = registry.build_clean_copy(self.program, target)
         self.assertEqual(result["status"], "OK", result)
@@ -1392,12 +1393,86 @@ class UclrcdeBatchSR4Tests(unittest.TestCase):
             self.assertEqual(failures, {})
 
     def test_sr_4_05_refuses_a_copy_with_a_program_file_linked_to_private_data(self):
+        self.seed()
         program = self.copy_program()
         private = self.folder / "synthetic.txt"
         private.write_text("Synthetic private notes", encoding="utf-8")
         (program / "code" / "test_link.py").symlink_to(private)
         target = self.folder / "share.zip"
         self.assertEqual(registry.build_clean_copy(program, target)["status"], "REFUSED")
+        self.assertFalse(target.exists())
+
+    def _build_in_fresh_process(self, program, target, *database):
+        script = """
+import json
+import sys
+import uclrcde_source_registry as registry
+
+options = {"db_path": sys.argv[3]} if len(sys.argv) == 4 else {}
+print(json.dumps(registry.build_clean_copy(sys.argv[1], sys.argv[2], **options)))
+"""
+        done = subprocess.run([sys.executable, "-B", "-c", script, str(program), str(target),
+                               *(str(path) for path in database)], cwd=self.program / "code",
+                              capture_output=True, text=True, timeout=15)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_sr_4_02_fresh_copy_refuses_when_registry_context_is_unknown(self):
+        program = self.copy_program()
+        self.seed()
+        registry.store_source_key(self.vault, "canlii", self.value, db_path=self.db)
+        (program / "README.md").write_text("Synthetic notes\n" + self.value, encoding="utf-8")
+        target = self.folder / "clean.zip"
+        result = self._build_in_fresh_process(program, target)
+        self.assertEqual(result["status"], "REFUSED", result)
+        self.assertIn("db_path", result["reason"])
+        self.assertFalse(target.exists())
+
+    def test_sr_4_02_fresh_copy_loads_keys_from_each_recorded_vault(self):
+        program = self.copy_program()
+        self.seed()
+        vaults = (self.vault, self.folder / "second-vault", self.folder / "retired-vault")
+        values = (self.value, "synthetic-sr4-" + token_hex(12), "synthetic-sr4-" + token_hex(12))
+        for vault, value in zip(vaults, values):
+            self.assertFalse(vault.is_relative_to(program))
+            registry.store_source_key(vault, "canlii", value, db_path=self.db)
+        (vaults[-1] / "keys" / "canlii.key").chmod(0o644)
+        registry.forget_source_vault(self.db, vaults[-1], True)
+        readme = program / "README.md"
+        readme.write_text("\n".join(("Synthetic notes", *values)), encoding="utf-8")
+        target = self.folder / "clean.zip"
+        result = self._build_in_fresh_process(program, target, self.db)
+        self.assertEqual(result["status"], "REFUSED", result)
+        self.assertEqual(
+            [(hit["file"], hit["line"], hit["kind"], hit["masked"]) for hit in result["hits"]],
+            [("README.md", line, "stored_key", "****" + value[-4:])
+             for line, value in enumerate(values, 2)],
+        )
+        for value in values:
+            self.assertNotIn(value, repr(result))
+        self.assertFalse(target.exists())
+        shutil.copyfile(self.program / "README.md", readme)
+        self.assertEqual(self._build_in_fresh_process(program, target, self.db)["status"], "OK")
+        self.assertTrue(target.is_file())
+
+    def test_sr_4_02_allows_explicit_standalone_copy(self):
+        target = self.folder / "clean.zip"
+        result = registry.build_clean_copy(self.program, target, db_path=None)
+        self.assertEqual(result["status"], "OK", result)
+        self.assertTrue(target.is_file())
+
+    def test_sr_4_02_refuses_an_unavailable_registry_or_active_vault(self):
+        target = self.folder / "clean.zip"
+        for database in (self.db, self.folder):
+            with self.subTest(database=database):
+                result = registry.build_clean_copy(self.program, target, db_path=database)
+                self.assertEqual(result["status"], "REFUSED", result)
+                self.assertFalse(target.exists())
+        self.seed()
+        registry.store_source_key(self.vault, "canlii", self.value, db_path=self.db)
+        self.vault.rename(self.folder / "offline-vault")
+        result = self._build_in_fresh_process(self.program, target, self.db)
+        self.assertEqual(result["status"], "REFUSED", result)
         self.assertFalse(target.exists())
 
 

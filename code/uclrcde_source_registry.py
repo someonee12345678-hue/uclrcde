@@ -2318,3 +2318,44 @@ def _source_screen_action(config, method, resource, query, body):
         return 200, check_source_key(db_path, vault, source_id, url, time.time, time.sleep)
     except (TypeError, ValueError, RuntimeError, OSError, sqlite3.Error):
         return 400, _base_result("REFUSED", "Source setup could not use this registry, vault or key. Check the local setup.")
+
+
+# SR-4-02 follow-up for clean copies built after a restart.
+_SR4_SCAN_KEY_VALUES = _scan_key_values
+_SR4_BUILD_CLEAN_COPY = build_clean_copy
+_USE_OPEN_REGISTRY = object()
+
+
+def _scan_key_values(vault_dir):
+    keys = _SR4_SCAN_KEY_VALUES(vault_dir)
+    database = _REDACTION_DB.get()
+    if database is not None:
+        if not Path(database).is_file():
+            raise ValueError("The source registry database is unavailable.")
+        for vault in _recorded_vaults(database):
+            keys.update(_recorded_vault_keys(vault))
+        for vault in _retired_source_vaults(database):
+            keys.update(_readable_vault_keys(vault))
+    return keys
+
+
+def build_clean_copy(repo_dir, out_zip, *, db_path=_USE_OPEN_REGISTRY):
+    """Build a clean ZIP using the source registry at db_path or the sole open registry.
+
+    Pass db_path=None for a standalone program that has no device registry.
+    An unknown or unreadable registry context prevents publishing the ZIP.
+    """
+    try:
+        if db_path is _USE_OPEN_REGISTRY:
+            db_path = _default_key_registry()
+            if db_path is None:
+                return _base_result("REFUSED", "Pass db_path for the source registry, or pass db_path=None "
+                                    "for a standalone program without a registry.")
+        database = None if db_path is None else Path(db_path).resolve(strict=True)
+        scope = _REDACTION_DB.set(database)
+        try:
+            return _SR4_BUILD_CLEAN_COPY(repo_dir, out_zip)
+        finally:
+            _REDACTION_DB.reset(scope)
+    except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+        return _base_result("REFUSED", "Pass a readable db_path for the source registry.")
