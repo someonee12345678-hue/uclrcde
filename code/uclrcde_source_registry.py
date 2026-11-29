@@ -1164,3 +1164,548 @@ def forget_source_vault(db_path, vault_dir, confirmed):
         _registry_redactor(), "VAULT_RETIRED", retired_at=retired_at,
         reason="Replace the key with the provider and save the replacement in a new vault folder.",
     )
+
+
+# Batch SR-3: gated source adapters, routes and citation labels.
+import xml.etree.ElementTree as ElementTree
+from urllib.parse import urlencode
+
+import uclrcde_core as core
+from uclrcde_oracle import BC_KPL_STATEMENT, source_notice_for
+from uclrcde_sources import check_public_law_query
+
+
+# CiviX Server API, read 2026-11-29:
+# https://www.bclaws.gov.bc.ca/civix/template/complete/api/API_search.html
+# https://www.bclaws.gov.bc.ca/civix/template/complete/api/API_document.html
+_CIVIX_SEARCH = "/civix/search/complete/fullsearch"
+_CIVIX_DOCUMENT = "/civix/document/id/complete/{}/{}/xml"
+_CIVIX_HIT_LIMIT = 10
+_CIVIX_MAX_BYTES = 5_000_000
+
+# https://github.com/canlii/API_documentation/blob/master/EN.md, read 2026-11-29.
+# Paths checked against the documentation. Live behaviour NOT CHECKED.
+_CANLII_HOST = "api.canlii.org"
+_CANLII_DATABASES = "/v1/caseBrowse/en/"
+_CANLII_CASE = _CANLII_DATABASES + "{}/{}/"
+_CANLII_MAX_BYTES = 256_000
+_ADAPTER_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,199}")
+
+_ADAPTER_REQUEST = ContextVar("source_adapter_request", default=None)
+_SR2_DEVICE_GATE_DECISION = _device_gate_decision
+
+
+def _device_gate_decision(conn, source_id, purpose, approved, today, clock, sleep, bulk, has_key, now):
+    adapter = _ADAPTER_REQUEST.get()
+    if adapter is None or adapter[0] != source_id:
+        return _SR2_DEVICE_GATE_DECISION(conn, source_id, purpose, approved, today, clock, sleep,
+                                         bulk, has_key, now)
+
+    inside_window = False
+
+    def refuse_delay(_seconds):
+        nonlocal inside_window
+        inside_window = True
+        raise ValueError("The CanLII request window is still closed.")
+
+    wait = refuse_delay if source_id == "canlii" and callable(sleep) else sleep
+    result, slot = _SR2_DEVICE_GATE_DECISION(conn, source_id, purpose, approved, today, clock, wait,
+                                             bulk, has_key, now)
+    if inside_window:
+        result = _base_result("RATE_LIMIT_REACHED", "Wait for the next CanLII request window.")
+    if result["status"] == "ALLOWED":
+        try:
+            _adapter_endpoint(adapter[2], result["would_send"]["base_url"], canlii=source_id == "canlii")
+        except ValueError:
+            result = _base_result("REFUSED", "base_url must match the registered source endpoint.")
+            slot = None
+    # The existing gate writes this reason and masks it before it hits SQLite.
+    return {**result, "reason": f"{result['reason']} Request path {adapter[1]}."}, slot
+
+
+def _adapter_gate(db_path, vault, source_id, purpose, approved, timestamp, clock, sleep, path, base_url):
+    _without_stored_key(path)
+    scope = _ADAPTER_REQUEST.set((source_id, path, base_url))
+    try:
+        today = timestamp.date().isoformat()
+        if vault is None:
+            return gate_source_request(db_path, source_id, purpose, approved, today, clock, sleep)
+        return device_gate_source_request(db_path, vault, source_id, purpose, approved, today, clock, sleep)
+    finally:
+        _ADAPTER_REQUEST.reset(scope)
+
+
+def _adapter_ids(value, field):
+    if (not isinstance(value, (tuple, list)) or len(value) != 2
+            or any(not isinstance(part, str) or not _ADAPTER_ID.fullmatch(part) for part in value)):
+        raise ValueError(f"{field} must contain two valid identifiers.")
+    return tuple(value)
+
+
+def _adapter_endpoint(base_url, registered_url, *, canlii=False):
+    url = _required_text(base_url, "base_url")
+    parts = urlsplit(url)
+    local = parts.scheme == "http" and parts.hostname == "127.0.0.1"
+    _https_url("https" + url[4:] if local else url, "base_url")
+    port = parts.port or (80 if local else 443)
+    registered = urlsplit(registered_url)
+    paths = ("", "/v1") if canlii else ("",)
+    if ((parts.hostname, port) != (registered.hostname, registered.port or 443)
+            or parts.path.rstrip("/") not in paths or registered.path.rstrip("/") not in paths):
+        raise ValueError("base_url must match the registered source endpoint.")
+    if canlii and parts.hostname != "127.0.0.1" and (parts.hostname, port) != (_CANLII_HOST, 443):
+        raise ValueError("CanLII requests must use its HTTPS API endpoint.")
+    return parts.hostname, port, local
+
+
+def _adapter_get(endpoint, path, params, accept, max_bytes):
+    """Send one request. Keep any query credentials inside the HTTP call."""
+    host, port, local = endpoint
+    connection_type = http.client.HTTPConnection if local else http.client.HTTPSConnection
+    try:
+        with closing(connection_type(host, port, timeout=5)) as conn:
+            conn.set_debuglevel(0)
+            conn.request("GET", path + ("?" + urlencode(params) if params else ""),
+                         headers={"Accept": accept})
+            with closing(conn.getresponse()) as reply:
+                body = reply.read(max_bytes + 1) if reply.status == 200 and max_bytes else None
+                if body is not None and len(body) > max_bytes:
+                    body = None
+                return reply.status, body
+    except (OSError, ValueError, http.client.HTTPException):
+        return None, None
+
+
+class _CivixTreeBuilder(ElementTree.TreeBuilder):
+    def doctype(self, name, public_id, system_id):
+        raise ValueError("CiviX XML must be free of document type declarations.")
+
+
+def _civix_root(body):
+    if body is None:
+        raise ValueError("The CiviX XML reply exceeded the size limit.")
+    return ElementTree.fromstring(body, parser=ElementTree.XMLParser(target=_CivixTreeBuilder()))
+
+
+def _civix_hits(root):
+    if root.tag != "results":
+        raise ValueError("The CiviX search reply must contain a results element.")
+    hits = []
+    for hit in root.findall("doc")[:_CIVIX_HIT_LIMIT]:
+        title = _required_text(hit.findtext("CIVIX_DOCUMENT_TITLE"), "CIVIX_DOCUMENT_TITLE")
+        index_id, document_id = _adapter_ids(
+            (hit.findtext("CIVIX_INDEX_ID"), hit.findtext("CIVIX_DOCUMENT_ID")), "CiviX hit"
+        )
+        hits.append({"title": title, "CIVIX_INDEX_ID": index_id, "CIVIX_DOCUMENT_ID": document_id})
+    return hits
+
+
+_CIVIX_TEXT_BLOCKS = frozenset({
+    "title", "part", "division", "section", "subsection", "paragraph", "subparagraph",
+    "num", "text", "marginalnote", "definition", "chapter", "yearenacted", "assentedto",
+})
+
+
+def _civix_document(root):
+    if root.tag.rsplit("}", 1)[-1] not in {"act", "regulation", "bylaw", "document"}:
+        raise ValueError("The CiviX reply must be a legislative document.")
+    title_tag = root.find("{*}title")
+    title = _required_text(" ".join(title_tag.itertext()) if title_tag is not None else None, "title")
+    pieces = []
+
+    def collect(node):
+        block = node.tag.rsplit("}", 1)[-1] in _CIVIX_TEXT_BLOCKS
+        if block:
+            pieces.append("\n")
+        if node.text:
+            pieces.append(node.text)
+        for child in node:
+            collect(child)
+            if child.tail:
+                pieces.append(child.tail)
+        if block:
+            pieces.append("\n")
+
+    collect(root)
+    lines = (" ".join(line.split()) for line in "".join(pieces).splitlines())
+    text = "\n".join(line for line in lines if line)
+    if text == " ".join(title.split()):
+        raise ValueError("The CiviX document must contain text beyond its title.")
+    return title, text
+
+
+_BC_LAWS_PROVENANCE = (
+    "CREATE TABLE IF NOT EXISTS bc_laws_provenance ("
+    "doc_id TEXT PRIMARY KEY NOT NULL REFERENCES source_documents(doc_id), "
+    "civix_index_id TEXT NOT NULL, civix_document_id TEXT NOT NULL, title TEXT NOT NULL, "
+    "source_url TEXT NOT NULL, licence TEXT NOT NULL, fetched_at TEXT NOT NULL)"
+)
+
+
+def _lock_civix_document(db_path, matter, ids, title, text, source_url, timestamp):
+    _without_stored_key([matter, *ids, title, text, source_url])
+    source_type = "UNOFFICIAL_COPY_BC_LAWS"
+    doc_id = ":".join(("BC-LAWS", matter, *ids, core._sha256_text(text)))
+    with closing(open_uclrcde_db(db_path)) as conn:
+        conn.execute(_BC_LAWS_PROVENANCE)
+        try:
+            locked = core.ingest_and_lock_legal_source_document(db_path, matter, doc_id, title, text, source_type)
+        except sqlite3.IntegrityError:
+            # The locker may have raced another copy of the same document.
+            locked = core.ingest_and_lock_legal_source_document(db_path, matter, doc_id, title, text, source_type)
+        with conn:
+            stored = conn.execute("SELECT title, source_type FROM source_documents WHERE doc_id = ?", (doc_id,)).fetchone()
+            if tuple(stored) != (title, source_type):
+                raise ValueError("The locked document does not match this BC Laws copy.")
+            # An identical fetch can fill in provenance after a retry.
+            conn.execute(
+                "INSERT INTO bc_laws_provenance VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(doc_id) DO NOTHING",
+                (doc_id, *ids, title, source_url, BC_KPL_STATEMENT, timestamp.isoformat()),
+            )
+            row = conn.execute(
+                "SELECT source_url, licence, fetched_at FROM bc_laws_provenance WHERE doc_id = ?", (doc_id,),
+            ).fetchone()
+    provenance = dict(zip(("source_url", "licence", "fetched_at"), row))
+    return _base_result("LOCKED", "BC Laws text was sealed in the matter.",
+                        document={**locked, "required_notice": BC_KPL_STATEMENT},
+                        provenance={"doc_id": doc_id, "civix_index_id": ids[0],
+                                    "civix_document_id": ids[1], "title": title, **provenance})
+
+
+@_with_recorded_vaults
+@_mask_errors
+def bc_laws_lookup(db_path, library_case_id, query, approved_by_person, base_url, clock, sleep, document=None):
+    """Search CiviX for up to ten hits or lock one selected (index_id, document_id) in a matter."""
+    try:
+        timestamp = datetime.fromtimestamp(float(clock()), timezone.utc)
+        if document is None:
+            query = _required_text(query, "query")
+            privacy = check_public_law_query(query)
+            if not privacy["allowed"]:
+                return _base_result("REFUSED", privacy["reason"])
+            _without_stored_key([query, unquote(query)])
+            path = _CIVIX_SEARCH
+            params = {"q": query, "s": 0, "e": _CIVIX_HIT_LIMIT, "nFrag": 1, "lFrag": 100}
+        else:
+            ids = _adapter_ids(document, "document")
+            path = _CIVIX_DOCUMENT.format(*ids)
+            params = None
+            with closing(open_uclrcde_db(db_path)) as conn:
+                matter = core._require_matter(conn, library_case_id)["matter_id"]
+        purpose = "look_up" if document is None else "store_copy"
+        gate = _adapter_gate(db_path, None, "bc-laws", purpose, approved_by_person, timestamp, clock, sleep, path, base_url)
+        if gate["status"] != "ALLOWED":
+            return gate
+        origin = gate["would_send"]["base_url"]
+        endpoint = _adapter_endpoint(base_url, origin)
+    except (TypeError, ValueError, OverflowError, OSError) as exc:
+        return _base_result("REFUSED", str(exc))
+
+    status, body = _adapter_get(endpoint, path, params, "application/xml", _CIVIX_MAX_BYTES)
+    if status != 200:
+        return _base_result("UNREACHABLE", "BC Laws did not return the requested XML.")
+    try:
+        root = _civix_root(body)
+        if document is None:
+            return _base_result("OK", "BC Laws search completed.", hits=_civix_hits(root))
+        title, text = _civix_document(root)
+    except (ElementTree.ParseError, ValueError, RecursionError):
+        return _base_result("FORMAT_ERROR", "BC Laws returned XML outside the expected CiviX format.")
+    try:
+        return _lock_civix_document(db_path, matter, ids, title, text, origin + path, timestamp)
+    except (ValueError, sqlite3.Error):
+        return _base_result("REFUSED", "The BC Laws copy and its provenance could not be recorded.")
+
+
+_CANLII_CASE_METADATA = (
+    "CREATE TABLE IF NOT EXISTS canlii_case_metadata ("
+    "database_id TEXT NOT NULL, case_id TEXT NOT NULL, title TEXT NOT NULL, "
+    "decision_date TEXT NOT NULL, citation TEXT NOT NULL, url TEXT NOT NULL, fetched_at TEXT NOT NULL, "
+    "PRIMARY KEY (database_id, case_id))"
+)
+
+
+def _canlii_metadata(body, reference, mask):
+    reply = json.loads(body)
+    if not isinstance(reply, dict) or (reply.get("databaseId", reference[0]),
+                                      reply.get("caseId", reference[1])) != reference:
+        raise ValueError("The reply must describe the requested case.")
+    title = _required_text(reply.get("title"), "title")
+    decision_date = _parse_date(reply.get("decisionDate"), "decisionDate").isoformat()
+    citation = _required_text(reply.get("citation"), "citation")
+    url = _required_text(reply.get("url"), "url")
+    # The documented short link can use HTTP. Return its HTTPS equivalent.
+    if url.startswith("http://canlii.ca/"):
+        url = "https" + url[4:]
+    url = _https_url(url, "url")
+    parts = urlsplit(url)
+    if (parts.hostname not in {"canlii.ca", "www.canlii.org", "canlii.org"}
+            or parts.port not in (None, 443) or not parts.path.strip("/") or "?" in url or "#" in url):
+        raise ValueError("The reply must include a public CanLII case link.")
+    metadata = {"title": title, "date": decision_date, "citation": citation, "url": url}
+    for value in metadata.values():
+        if mask(value) != value or mask(unquote(value)) != unquote(value):
+            raise ValueError("The case metadata must be free of stored keys.")
+    return metadata
+
+
+def _canlii_request(db_path, vault, reference, approved, base_url, timestamp, clock, sleep):
+    path = _CANLII_DATABASES if reference is None else _CANLII_CASE.format(*reference)
+    with closing(_open_registry(db_path)) as conn:
+        if _vault_is_retired(conn, vault):
+            return _base_result("NEEDS_KEY", "This vault was retired. Use a replacement key in a new vault."), None
+    with _keys_directory(vault) as directory:
+        _, identity = _read_source_key(directory, _key_filename("canlii"))
+    gate = _adapter_gate(db_path, vault, "canlii", "look_up", approved, timestamp, clock, sleep, path, base_url)
+    if gate["status"] != "ALLOWED":
+        return gate, identity
+    with _keys_directory(vault) as directory:
+        key, identity = _read_source_key(directory, _key_filename("canlii"))
+    if key is None:
+        return _base_result("NEEDS_KEY", "This device has no stored CanLII key."), None
+    mask = _registry_redactor((key,))
+    if mask(path) != path:
+        return _base_result("REFUSED", "The CanLII request path must be free of stored keys."), identity
+    endpoint = _adapter_endpoint(base_url, gate["would_send"]["base_url"], canlii=True)
+    max_bytes = 0 if reference is None else _CANLII_MAX_BYTES
+    status, body = _adapter_get(endpoint, path, {"api_key": key}, "application/json", max_bytes)
+    if status in (401, 403):
+        return _base_result("KEY_REJECTED", "CanLII rejected the key."), identity
+    if status == 429:
+        return _base_result("LIMIT_REACHED", "CanLII reported a request limit."), identity
+    if status is None or not 200 <= status < 300:
+        return _base_result("UNREACHABLE", "CanLII did not complete the request."), identity
+    if reference is None:
+        return _base_result("KEY_OK", "CanLII accepted the key check."), identity
+    try:
+        metadata = _canlii_metadata(body, reference, mask)
+    except (TypeError, ValueError, RecursionError):
+        return _base_result("FORMAT_ERROR", "CanLII did not return usable metadata for this case."), identity
+    return _base_result("OK", "CanLII case metadata was found.", metadata=metadata), identity
+
+
+@_with_recorded_vaults
+@_mask_errors
+def canlii_metadata_lookup(db_path, vault_dir, case_reference, approved_by_person, base_url, clock, sleep):
+    """Fetch and store metadata for one (databaseId, caseId), with a public link to the text."""
+    try:
+        reference = _adapter_ids(case_reference, "case_reference")
+        vault = _vault_path(vault_dir)
+        timestamp = datetime.fromtimestamp(float(clock()), timezone.utc)
+        result, _ = _canlii_request(db_path, vault, reference, approved_by_person, base_url, timestamp, clock, sleep)
+        if result["status"] != "OK":
+            return result
+        metadata = result["metadata"]
+        _without_stored_key([*reference, metadata])
+        with closing(open_uclrcde_db(db_path)) as conn, conn:
+            conn.execute(_CANLII_CASE_METADATA)
+            conn.execute(
+                "INSERT INTO canlii_case_metadata VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(database_id, case_id) DO UPDATE SET title = excluded.title, "
+                "decision_date = excluded.decision_date, citation = excluded.citation, "
+                "url = excluded.url, fetched_at = excluded.fetched_at "
+                "WHERE excluded.fetched_at >= canlii_case_metadata.fetched_at",
+                (*reference, metadata["title"], metadata["date"], metadata["citation"],
+                 metadata["url"], timestamp.isoformat()),
+            )
+    except (TypeError, ValueError, OverflowError, OSError, sqlite3.Error):
+        return _base_result("REFUSED", "The CanLII lookup could not be completed with these inputs.")
+    return result
+
+
+@_with_recorded_vaults
+@_mask_errors
+def check_canlii_key(db_path, vault_dir, base_url, clock, sleep):
+    """Run one gated database-list request and record the SR-2 key check status locally."""
+    try:
+        vault = _vault_path(vault_dir)
+        checked_at = datetime.fromtimestamp(float(clock()), timezone.utc)
+        result, identity = _canlii_request(db_path, vault, None, True, base_url, checked_at, clock, sleep)
+    except (TypeError, ValueError, OverflowError, OSError, sqlite3.Error):
+        return _device_result(_registry_redactor(), "UNREACHABLE", reason="The CanLII key check could not start.")
+    status = {
+        "DAILY_CAP_REACHED": "LIMIT_REACHED", "RATE_LIMIT_REACHED": "LIMIT_REACHED", "NEEDS_KEY": "KEY_REJECTED",
+    }.get(result["status"], result["status"])
+    if status not in _CHECK_RESULTS:
+        status = "UNREACHABLE"
+    reason = result["reason"]
+    timestamp = checked_at.isoformat()
+    record = {"checked_at": timestamp, "result": status, "key_file": identity}
+    try:
+        with closing(_open_registry(db_path)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not _vault_is_retired(conn, vault):
+                with _keys_directory(vault, create=True) as directory:
+                    _write_private_file(directory, _check_file_name("canlii"), json.dumps(record))
+    except (ValueError, OSError, sqlite3.Error):
+        reason += " The result could not be saved on this device."
+    return _device_result(_registry_redactor(), status, reason=reason, checked_at=timestamp)
+
+
+_SOURCE_SEED = Path(__file__).with_name("uclrcde_sources_seed.json")
+_SOURCE_CORRECTIONS = Path(__file__).with_name("uclrcde_sources_seed_corrections_2026-11-29.json")
+
+# Court websites checked 2026-11-29. Only the person enters the search text there.
+_COURT_SEARCH_LINKS = {
+    "bc-courts": "https://www.bccourts.ca/search_judgments.aspx",
+    "bc-provincial-court": "https://provincialcourt.bc.ca/judgments-decisions",
+}
+_BCPC_DECISIONS_LINK = "https://www.canlii.org/en/bc/bcpc/"
+_COURT_LINK_REASON = "Automated downloads are on hold while permission under the court's terms is checked."
+
+
+def _bundled_source_entries(*paths):
+    return {entry["source_id"]: entry for path in paths for entry in json.loads(path.read_text(encoding="utf-8"))}
+
+
+@_with_recorded_vaults
+@_mask_errors
+def _court_link_out(db_path, source_id, case_name):
+    if not isinstance(source_id, str) or source_id not in _COURT_SEARCH_LINKS:
+        return _base_result("REFUSED", "Choose bc-courts or bc-provincial-court for a court search link.")
+    try:
+        case_name = _required_text(case_name, "case_name")
+    except ValueError as exc:
+        return _base_result("REFUSED", str(exc))
+    entry = None
+    if db_path is not None:
+        with closing(_open_registry(db_path)) as conn:
+            latest = _latest_entry(conn, source_id)
+        if latest:
+            entry = json.loads(latest[1])
+    if entry is None:
+        entry = _bundled_source_entries(_SOURCE_CORRECTIONS)[source_id]
+    result = _base_result("LINK_OUT_ONLY", _COURT_LINK_REASON, source_id=source_id, name=entry["name"],
+                          search_url=_COURT_SEARCH_LINKS[source_id], terms_url=entry["terms_url"], case_name=case_name)
+    if source_id == "bc-provincial-court":
+        result["decisions_url"] = _BCPC_DECISIONS_LINK
+    return result
+
+
+def court_link_out(source_id, case_name, *, db_path=None):
+    """Give manual court links and local search text, using the newest registered terms if a DB is supplied."""
+    return _court_link_out(db_path, source_id, case_name)
+
+
+_ROUTE_SOURCES = {
+    "statute": ("bc-laws", "justice-laws", "justice-laws-xml", "a2aj"),
+    "case_metadata": ("canlii", "a2aj", *_COURT_SEARCH_LINKS),
+    "case_text": ("a2aj", *_COURT_SEARCH_LINKS),
+    "court_judgment": tuple(_COURT_SEARCH_LINKS),
+}
+_STATUTE_LINKS = {
+    "bc-laws": ("BC Laws", "https://www.bclaws.gov.bc.ca/"),
+    "justice-laws": ("Justice Laws", "https://laws-lois.justice.gc.ca/eng/"),
+}
+
+
+@_with_recorded_vaults
+@_mask_errors
+def best_available_route(db_path, vault_dir, need, today):
+    """List ready sources, manual links, and sign-up steps for a supported research need."""
+    if not isinstance(need, str) or need not in _ROUTE_SOURCES:
+        return _base_result("REFUSED", "need must be statute, case_metadata, case_text or court_judgment.")
+    try:
+        _parse_date(today, "today")
+        vault = _vault_path(vault_dir) if vault_dir is not None else None
+    except ValueError as exc:
+        return _base_result("REFUSED", str(exc))
+    entries = {entry["source_id"]: entry for entry in _registry_entries(db_path)}
+    routes = {"READY": [], "LINK_OUT_ONLY": [], "NEEDS_KEY": []}
+    keyless = set()
+    for source_id in _ROUTE_SOURCES[need]:
+        entry = entries.get(source_id)
+        if entry is None or "look_up" not in entry["allowed_uses"] or entry["access"] == "fetch":
+            continue
+        if vault is not None and entry["needs_key"]:
+            status = device_source_status(db_path, vault, source_id, today)
+        else:
+            status = source_status(db_path, source_id, today)
+        if status["status"] not in routes:
+            continue
+        route = {"source_id": source_id, "name": entry["name"], "access": entry["access"],
+                 "status": status["status"], "reason": status["reason"], "needs_key": entry["needs_key"]}
+        if status["status"] == "NEEDS_KEY":
+            route["key_signup_url"] = entry["key_signup_url"]
+            route["signup_step"] = "Request a key from the source and save it on this device."
+        if status["status"] == "LINK_OUT_ONLY":
+            route["url"] = _COURT_SEARCH_LINKS.get(source_id, entry["base_url"])
+            route["terms_url"] = entry["terms_url"]
+            if source_id == "bc-provincial-court":
+                route["decisions_url"] = _BCPC_DECISIONS_LINK
+        routes[status["status"]].append(route)
+        if not entry["needs_key"] or status["status"] == "LINK_OUT_ONLY":
+            keyless.add(source_id)
+
+    if need == "statute":
+        for source_id, (name, url) in _STATUTE_LINKS.items():
+            if source_id not in keyless:
+                routes["LINK_OUT_ONLY"].append(_base_result(
+                    "LINK_OUT_ONLY", "Look up the statute on the publisher's website.",
+                    source_id=source_id, name=name, access="link_out", needs_key=False, url=url,
+                ))
+    elif not routes["LINK_OUT_ONLY"]:
+        source_id = "bc-courts"
+        routes["LINK_OUT_ONLY"].append(_base_result(
+            "LINK_OUT_ONLY", _COURT_LINK_REASON, source_id=source_id, name="BC Courts",
+            access="link_out", needs_key=False, url=_COURT_SEARCH_LINKS[source_id],
+        ))
+    ordered = routes["READY"] + routes["LINK_OUT_ONLY"] + routes["NEEDS_KEY"]
+    return _base_result("OK", "Available source routes are listed in order.", need=need, routes=ordered)
+
+
+_ANSWER_PROVENANCE = (
+    ("bc_laws_provenance", "bc-laws"),
+    ("official_law_provenance", "justice-laws"),
+    ("source_provenance", "a2aj"),
+)
+
+
+def _refuse_source_labels(reason):
+    return _base_result("REFUSED", reason, label="REFUSED", reasons=[reason],
+                        answer_text=None, quotes=[], source_labels=[], notice=core.LEGAL_INFORMATION_NOTICE)
+
+
+@_with_recorded_vaults
+@_mask_errors
+def _label_answer_sources(db_path, answer):
+    if not isinstance(answer, dict) or not isinstance(answer.get("source_doc_ids"), list) or not isinstance(answer.get("quotes"), list):
+        return _refuse_source_labels("The answer must contain source_doc_ids and quotes from the answer gate.")
+    try:
+        ids = [_required_text(doc_id, "doc_id") for doc_id in answer["source_doc_ids"]]
+        ids.extend(_required_text(quote["doc_id"], "doc_id") for quote in answer["quotes"])
+    except (TypeError, KeyError, ValueError):
+        return _refuse_source_labels("Every citation must identify a locked document.")
+    if not ids and answer.get("answer_text") is not None:
+        return _refuse_source_labels("An answer with text must cite a locked document.")
+
+    labels = []
+    if ids:
+        entries = _bundled_source_entries(_SOURCE_SEED, _SOURCE_CORRECTIONS)
+        entries.update((entry["source_id"], entry) for entry in _registry_entries(db_path))
+        with closing(open_uclrcde_db(db_path)) as conn:
+            tables = [(table, source_id) for table, source_id in _ANSWER_PROVENANCE if _vault_table_exists(conn, table)]
+            for doc_id in dict.fromkeys(ids):
+                for table, source_id in tables:
+                    row = conn.execute(f"SELECT fetched_at FROM {table} WHERE doc_id = ?", (doc_id,)).fetchone()
+                    if row and isinstance(row[0], str) and row[0].strip():
+                        break
+                else:
+                    return _refuse_source_labels(f"Cited document {doc_id!r} has no source provenance label.")
+                entry = entries[source_id]
+                try:
+                    core._verified_document(conn, doc_id)
+                    notice = BC_KPL_STATEMENT if source_id == "bc-laws" else source_notice_for(db_path, doc_id)
+                except ValueError:
+                    return _refuse_source_labels(f"Cited document {doc_id!r} could not be verified as a locked copy.")
+                if entry["required_notice"] and entry["required_notice"] not in notice:
+                    notice += "\n" + entry["required_notice"]
+                labels.append({"doc_id": doc_id, "source_id": source_id, "source_name": entry["name"],
+                               "access": entry["access"], "fetched_at": row[0],
+                               "verified": entry["verified"], "required_notice": notice})
+    return {**answer, "source_labels": labels}
+
+
+def label_answer_sources(answer, db_path):
+    """Label every distinct document cited by label_answer, or withhold the answer if a label is missing."""
+    return _label_answer_sources(db_path, answer)

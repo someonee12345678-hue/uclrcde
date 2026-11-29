@@ -1,0 +1,90 @@
+[
+  {
+    "source_id": "bc-courts",
+    "name": "BC Courts",
+    "owner": "Court of Appeal and Supreme Court of British Columbia",
+    "access": "link_out",
+    "base_url": "https://www.bccourts.ca",
+    "needs_key": false,
+    "key_signup_url": null,
+    "cost_text": "Free public website.",
+    "limit_per_day": null,
+    "limit_per_second": null,
+    "allowed_uses": [
+      "look_up"
+    ],
+    "bulk_allowed": false,
+    "required_notice": "",
+    "terms_url": "https://www.bccourts.ca/Privacy%20Statement.html",
+    "terms_read_on": "2026-11-28",
+    "verified": true,
+    "checked_by": "Muse",
+    "notes": "Verified for the terms text. Open the court website for lookup. Automated download is held until the Owner's legal question is answered."
+  },
+  {
+    "source_id": "bc-provincial-court",
+    "name": "Provincial Court of British Columbia",
+    "owner": "Provincial Court of British Columbia",
+    "access": "link_out",
+    "base_url": "https://provincialcourt.bc.ca",
+    "needs_key": false,
+    "key_signup_url": null,
+    "cost_text": "Free public website.",
+    "limit_per_day": null,
+    "limit_per_second": null,
+    "allowed_uses": [
+      "look_up"
+    ],
+    "bulk_allowed": false,
+    "required_notice": "",
+    "terms_url": "https://provincialcourt.bc.ca/website-terms-use",
+    "terms_read_on": "2026-11-28",
+    "verified": true,
+    "checked_by": "Muse",
+    "notes": "Verified for the terms text. Open the court website for lookup. Automated download is held until the Owner's legal question is answered."
+  },
+  {
+    "source_id": "justice-laws",
+    "name": "Justice Laws",
+    "owner": "Department of Justice Canada",
+    "access": "data_feed",
+    "base_url": "https://raw.githubusercontent.com/justicecanada/laws-lois-xml/main",
+    "needs_key": false,
+    "key_signup_url": null,
+    "cost_text": "Public XML. The existing adapter uses it without a key.",
+    "limit_per_day": null,
+    "limit_per_second": null,
+    "allowed_uses": [
+      "look_up"
+    ],
+    "bulk_allowed": false,
+    "required_notice": "",
+    "terms_url": "https://open.canada.ca/en/open-government-licence-canada",
+    "terms_read_on": "2026-11-29",
+    "verified": false,
+    "checked_by": "Claude",
+    "notes": "The existing fetch_and_lock_federal_act adapter takes one consolidated federal Act from Justice Canada's XML. Coverage by the licence remains unverified."
+  },
+  {
+    "source_id": "justice-laws-xml",
+    "name": "Justice Canada Acts and Regulations XML",
+    "owner": "Department of Justice Canada",
+    "access": "data_feed",
+    "base_url": "https://github.com/justicecanada/laws-lois-xml",
+    "needs_key": false,
+    "key_signup_url": null,
+    "cost_text": "Public repository. No key required.",
+    "limit_per_day": null,
+    "limit_per_second": null,
+    "allowed_uses": [
+      "look_up"
+    ],
+    "bulk_allowed": false,
+    "required_notice": "",
+    "terms_url": "https://github.com/justicecanada/laws-lois-xml/blob/main/LICENSE.md",
+    "terms_read_on": "2026-11-29",
+    "verified": true,
+    "checked_by": "Claude",
+    "notes": "Official consolidated federal Acts and Regulations, with git history. Open Government Licence – Canada."
+  }
+]
