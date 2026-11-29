@@ -873,3 +873,146 @@ def key_report(db_path, vault_dir):
                 "last_result": result,
             })
     return _device_result(_registry_redactor(), "OK", sources=sources)
+
+
+# SR-2-04 review fix: scope redaction to the vault paths saved with the registry.
+from contextvars import ContextVar
+
+
+_REDACTION_DB = ContextVar("source_registry_redaction_db", default=None)
+_OPENED_REGISTRIES = set()
+_SR2_OPEN_REGISTRY = _open_registry
+_SR2_REGISTRY_REDACTOR = _registry_redactor
+_SR2_GATE_WITH_KEY = _gate_with_key
+
+
+def _open_registry(db_path):
+    conn = _SR2_OPEN_REGISTRY(db_path)
+    try:
+        database = Path(db_path).resolve()
+    except (OSError, RuntimeError):
+        conn.close()
+        raise
+    with _VAULTS_LOCK:
+        _OPENED_REGISTRIES.add(database)
+    return conn
+
+
+def _default_key_registry():
+    with _VAULTS_LOCK:
+        _OPENED_REGISTRIES.intersection_update(path for path in _OPENED_REGISTRIES if path.is_file())
+        if len(_OPENED_REGISTRIES) > 1:
+            raise ValueError("Pass db_path when more than one source registry is open.")
+        return next(iter(_OPENED_REGISTRIES), None)
+
+
+def _recorded_vaults(db_path):
+    if db_path is None:
+        return ()
+    try:
+        database = Path(db_path).resolve()
+        if not database.is_file():
+            return ()
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
+            has_index = conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'source_key_vaults'"
+            ).fetchone()
+            if not has_index:
+                return ()
+            return tuple(Path(row[0]) for row in conn.execute("SELECT vault_path FROM source_key_vaults"))
+    except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+        raise ValueError("The registry's saved vault paths could not be read.") from None
+
+
+def _recorded_vault_keys(vault):
+    try:
+        if not vault.is_absolute() or vault.is_relative_to(_REPOSITORY) or vault.resolve() != vault:
+            raise ValueError
+        with _keys_directory(vault) as directory:
+            if directory is None:
+                raise ValueError
+            keys = set()
+            for filename in os.listdir(directory):
+                if filename.endswith(".key") and _valid_source_id(filename[:-4]):
+                    key, _ = _read_source_key(directory, filename)
+                    if key is not None:
+                        keys.add(key)
+            return keys
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("A saved vault could not be read. Its folder must use 0700 and key files 0600.") from None
+
+
+def _registry_redactor(extra=()):
+    keys = set(extra)
+    for vault in _recorded_vaults(_REDACTION_DB.get()):
+        keys.update(_recorded_vault_keys(vault))
+    return _SR2_REGISTRY_REDACTOR(keys)
+
+
+def _with_recorded_vaults(function):
+    @wraps(function)
+    def scoped(db_path, *args, **kwargs):
+        scope = _REDACTION_DB.set(db_path)
+        try:
+            result = function(db_path, *args, **kwargs)
+            return _mask_result(result, _registry_redactor())
+        finally:
+            _REDACTION_DB.reset(scope)
+
+    return scoped
+
+
+@_mask_errors
+def store_source_key(vault_dir, source_id, key_text, *, db_path=None):
+    """Store a key locally and record the vault path in the selected registry."""
+    vault = _vault_path(vault_dir)
+    filename = _key_filename(source_id)
+    key = _validated_key(key_text)
+    database = db_path if db_path is not None else _default_key_registry()
+    scope = _REDACTION_DB.set(database)
+    try:
+        mask = _registry_redactor((key,))
+        if database is not None and mask(str(vault)) != str(vault):
+            raise ValueError("The vault path must be free of stored keys.")
+        with _keys_directory(vault, create=True) as directory:
+            if database is None:
+                _write_private_file(directory, filename, key)
+            else:
+                _local_file_info(directory, filename)
+                with closing(_open_registry(database)) as conn:
+                    with conn:
+                        conn.execute("CREATE TABLE IF NOT EXISTS source_key_vaults (vault_path TEXT PRIMARY KEY NOT NULL)")
+                        conn.execute("INSERT OR IGNORE INTO source_key_vaults (vault_path) VALUES (?)", (str(vault),))
+                    # The association must survive a crash during the file write.
+                    # Hold the registry writer lock while the new key becomes visible.
+                    with conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        _write_private_file(directory, filename, key)
+        return _device_result(_registry_redactor((key,)), "KEY_STORED", masked_key=_masked_key(key))
+    finally:
+        _REDACTION_DB.reset(scope)
+
+
+def _gate_with_key(db_path, source_id, purpose, approved, today, clock, sleep, bulk, has_key, mask):
+    latest_mask = None
+
+    def mask_audit(value):
+        nonlocal latest_mask
+        if latest_mask is None:
+            latest_mask = _registry_redactor()
+        return latest_mask(mask(value))
+
+    return _SR2_GATE_WITH_KEY(db_path, source_id, purpose, approved, today, clock, sleep,
+                              bulk, has_key, mask_audit)
+
+
+register_source = _with_recorded_vaults(register_source)
+load_seed_sources = _with_recorded_vaults(load_seed_sources)
+source_status = _with_recorded_vaults(source_status)
+export_source_registry = _with_recorded_vaults(export_source_registry)
+gate_source_request = _with_recorded_vaults(gate_source_request)
+device_source_status = _with_recorded_vaults(device_source_status)
+device_gate_source_request = _with_recorded_vaults(device_gate_source_request)
+key_setup_steps = _with_recorded_vaults(key_setup_steps)
+check_source_key = _with_recorded_vaults(check_source_key)
+key_report = _with_recorded_vaults(key_report)
