@@ -929,3 +929,64 @@ def run_legal_server(config: dict, host: str = "127.0.0.1", port: int = 8530,
         pass
     finally:
         server.server_close()
+
+
+# SR-4: the source page and APIs use the existing local request boundary.
+PAGE_FILES = (*PAGE_FILES, "keys.html", "keys.js")
+_UI1_ANSWER = _answer
+_UI1_APP_ACTION = _app_action
+_UI1_CHECK_TEXTS = _check_texts
+_SOURCE_ROUTE_MARKER = object()
+_SOURCE_ROUTES = {"/api/legal/sources": "sources", "/api/legal/keys": "keys"}
+
+
+def _check_texts(files: dict) -> dict:
+    result = _UI1_CHECK_TEXTS(files)
+    if "keys.html" not in files:
+        return result
+    page = files["keys.html"]
+    problems = result["problems"]
+    if (not re.search(r'<html[^>]*\blang="en"', page) or not re.search(r'<meta[^>]*name="viewport"', page)
+            or re.findall(r"<h1\b[^>]*>(.*?)</h1>", page, re.S) != ["Your sources and free keys"]):
+        problems.append("keys.html: use an English page, a viewport and the source setup heading")
+    notice = re.search(r'<p[^>]*\bid="notice"[^>]*>(.*?)</p>', page, re.S)
+    if not notice or re.sub(r"\s+", " ", html.unescape(notice[1])).strip() != core.LEGAL_INFORMATION_NOTICE:
+        problems.append("keys.html: include the legal information notice word for word")
+    if re.search(r"<[^>]*\son[a-z]+\s*=|<script(?![^>]*\bsrc=)", page):
+        problems.append("keys.html: use local scripts without inline handlers")
+    labels = set(re.findall(r'<label[^>]*\bfor="([^"]+)"', page))
+    inputs = re.findall(r"<input\b[^>]*>", page)
+    if any(not any(f'id="{label}"' in tag for label in labels) for tag in inputs):
+        problems.append("keys.html: inputs need matching labels")
+    return {**result, "status": "FAIL" if problems else "PASS"}
+
+
+def _app_action(config: dict, method: str, action: str, query: dict, body: dict | None) -> dict:
+    if config.get("_source_route") is _SOURCE_ROUTE_MARKER:
+        import uclrcde_source_registry as sources
+
+        if action == "sources" and method != "GET":
+            return _refused(405, "This address only answers GET.", {"Allow": "GET"})
+        status, result = sources._source_screen_action(config, method, action, query, body)
+        return _json_reply(status, result)
+    return _UI1_APP_ACTION(config, method, action, query, body)
+
+
+def _answer(config: dict, request: dict, handlers: dict) -> dict:
+    path, mark, query = request["path"].partition("?")
+    action = _SOURCE_ROUTES.get(path)
+    if action is not None:
+        method = str(request.get("method", "")).upper()
+        if action == "keys" and method == "POST" and _plain(request.get("headers")).get("host") != f'127.0.0.1:{config["port"]}':
+            return _refused(403, "Open the key screen at the server's 127.0.0.1 address to use keys.")
+        routed = {**request, "path": "/api/legal/app/" + action + mark + query}
+        return _UI1_ANSWER({**config, "_source_route": _SOURCE_ROUTE_MARKER}, routed, handlers)
+
+    reply = _UI1_ANSWER(config, request, handlers)
+    if path == "/" and reply["http_status"] == 200 and (Path(config["ui_dir"]) / "keys.html").is_file():
+        import uclrcde_source_registry as sources
+
+        status, state = sources._source_screen_action(config, "GET", "sources", {}, None)
+        if status == 200 and state.get("first_run"):
+            return _serve_file(config, "keys.html", handlers)
+    return reply

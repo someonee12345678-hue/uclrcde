@@ -1102,5 +1102,304 @@ class UclrcdeBatchSR3Tests(unittest.TestCase):
         self.assertFalse(entry["verified"])
 
 
+import hashlib
+import http.client
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from secrets import token_hex
+
+import uclrcde_ui as legal_ui
+import uclrcde_ui_folder_check as folder_check
+
+
+class UclrcdeBatchSR4Tests(unittest.TestCase):
+    program = Path(__file__).resolve().parents[1]
+    serve_provider = UclrcdeBatchSR3Tests.serve
+
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: C = F -> clean slate")
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.db = self.folder / "registry.db"
+        self.vault = self.folder / "source-vault"
+        self.value = "synthetic-sr4-" + token_hex(12)
+        self.corrections = _SEED.with_name("uclrcde_sources_seed_corrections_2026-11-29.json")
+        self.companion = self.corrections.with_name("uclrcde_sources_seed_corrections_2026-11-29b.json")
+        self.enterContext(patch.object(registry, "_VAULTS", set()))
+        self.enterContext(patch.object(registry, "_OPENED_REGISTRIES", set()))
+        self.enterContext(patch.object(registry, "_RATE_STATE", {}))
+        self.responses, self.requests = {}, []
+
+    def seed(self, db=None):
+        db = self.db if db is None else db
+        registry.load_seed_sources(db, _SEED, "Example Writer")
+        return registry.load_seed_sources(db, self.corrections, "Example Writer")
+
+    def copy_program(self):
+        repo = self.folder / "program"
+        for area in ("code", "ui"):
+            shutil.copytree(self.program / area, repo / area, ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("README.md", "AGENTS.md"):
+            shutil.copyfile(self.program / name, repo / name)
+        return repo
+
+    def serve_ui(self):
+        config = {"db_path": self.db, "ui_dir": self.program / "ui", "vault_dir": self.vault}
+        ready = threading.Event()
+        thread = threading.Thread(target=legal_ui.run_legal_server, args=(config, "127.0.0.1", 0, ready), daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(5))
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(ready.server.shutdown)
+        return ready.server_port
+
+    def request(self, port, path, body=None, **headers):
+        method = "GET" if body is None else "POST"
+        if body is not None:
+            headers = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}", **headers}
+            body = json.dumps(body)
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+            conn.request(method, path, body, headers)
+            with closing(conn.getresponse()) as result:
+                data = result.read()
+                if result.getheader("Content-Type", "").startswith("application/json"):
+                    data = json.loads(data)
+                return result.status, dict(result.getheaders()), data
+
+    def test_sr_4_01_detects_stored_keys_key_like_strings_and_private_files(self):
+        self.seed()
+        registry.store_source_key(self.vault, "canlii", self.value, db_path=self.db)
+        sample = self.folder / "scan"
+        sample.mkdir()
+        hex_value = "1abc" * 8
+        base64_value = "YWJjMTIz" * 4 + "ZA=="
+        (sample / "notes.txt").write_text("Synthetic notes\n" + self.value + "\nsecret: " + hex_value
+                                         + "\napi_token = " + base64_value, encoding="utf-8")
+        (sample / "unicode.txt").write_text("Synthetic\n" + self.value, encoding="utf-16")
+        (sample / "readable.key").write_text(self.value, encoding="utf-8")
+        (sample / "history.check.json").write_text("{}", encoding="utf-8")
+        (sample / "case.sqlite3-wal").touch()
+        with closing(sqlite3.connect(sample / "another.txt")) as conn, conn:
+            conn.execute("CREATE TABLE synthetic_sample (value TEXT)")
+        hits = registry.scan_for_secrets(sample, self.vault)
+        expected = {("notes.txt", 2, "stored_key"), ("notes.txt", 3, "key_like"), ("notes.txt", 4, "key_like"),
+                    ("readable.key", 1, "key_file"), ("case.sqlite3-wal", 1, "database_file"),
+                    ("another.txt", 1, "database_file"), ("unicode.txt", 2, "stored_key"),
+                    ("history.check.json", 1, "key_check_file")}
+        self.assertLessEqual(expected, {(hit["file"], hit["line"], hit["kind"]) for hit in hits})
+        for value in (self.value, hex_value, base64_value):
+            self.assertNotIn(value, repr(hits))
+        self.assertIn("****" + self.value[-4:], repr(hits))
+
+    def test_sr_4_01_rejects_bad_roots_and_reports_symbolic_links(self):
+        with self.assertRaisesRegex(ValueError, "root_dir"):
+            registry.scan_for_secrets(self.folder / "missing", None)
+        sample = self.folder / "scan"
+        sample.mkdir()
+        target = self.folder / "outside.txt"
+        target.write_text("secret = " + "AB12" * 12, encoding="utf-8")
+        (sample / "link.txt").symlink_to(target)
+        self.assertEqual(registry.scan_for_secrets(sample, None), [
+            {"file": "link.txt", "line": 1, "kind": "symbolic_link", "masked": "[symbolic link]"},
+        ])
+
+    def test_sr_4_02_creates_a_clean_archive_and_returns_its_digest_and_members(self):
+        target = self.folder / "clean.zip"
+        result = registry.build_clean_copy(self.program, target)
+        self.assertEqual(result["status"], "OK", result)
+        self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), result["sha256"])
+        with zipfile.ZipFile(target) as archive:
+            self.assertEqual(archive.namelist(), result["files"])
+            for name in ("README.md", "AGENTS.md", "SETUP.md", _SEED.name, "ui/keys.html"):
+                self.assertIn(name, archive.namelist())
+            self.assertIn(b"Python 3.11", archive.read("SETUP.md"))
+
+    def test_sr_4_02_refuses_to_write_when_the_staged_copy_contains_a_stored_key(self):
+        program = self.copy_program()
+        self.seed()
+        registry.store_source_key(self.vault, "canlii", self.value, db_path=self.db)
+        (program / "README.md").write_text("Synthetic notes\n" + self.value, encoding="utf-8")
+        target = self.folder / "clean.zip"
+        result = registry.build_clean_copy(program, target)
+        self.assertEqual(result["status"], "REFUSED")
+        self.assertEqual([(hit["file"], hit["line"], hit["kind"]) for hit in result["hits"]],
+                         [("README.md", 2, "stored_key")])
+        self.assertFalse(target.exists())
+        self.assertNotIn(self.value, repr(result))
+        target.write_bytes(b"existing synthetic file")
+        self.assertEqual(registry.build_clean_copy(program, target)["status"], "REFUSED")
+        self.assertEqual(target.read_bytes(), b"existing synthetic file")
+
+    def test_sr_4_03_first_run_reports_routes_for_every_need_and_shows_masked_saved_keys(self):
+        state = registry.first_run_state(self.db, self.vault, _TODAY)
+        self.assertTrue(state["first_run"])
+        self.assertEqual(set(state["keyless_routes"]), {"statute", "case_metadata", "case_text", "court_judgment"})
+        for need, routes in state["keyless_routes"].items():
+            choices = registry.best_available_route(self.db, None, need, _TODAY)["routes"]
+            self.assertEqual(routes, [choice for choice in choices if choice["status"] in {"READY", "LINK_OUT_ONLY"}])
+            self.assertTrue(routes)
+        canlii, = state["free_keys"]
+        self.assertEqual(canlii["source_id"], "canlii")
+        self.assertIn("feedback", canlii["key_signup_url"])
+        self.assertIn("source that needs no key", state["next_step"])
+        self.assertEqual(state["notice"], core.LEGAL_INFORMATION_NOTICE)
+        registry.store_source_key(self.vault, "canlii", self.value, db_path=self.db)
+        saved = registry.first_run_state(self.db, self.vault, _TODAY)
+        self.assertFalse(saved["first_run"])
+        source = next(item for item in saved["sources"] if item["source_id"] == "canlii")
+        self.assertEqual(source["masked_key"], "****" + self.value[-4:])
+        self.assertNotIn(self.value, repr(saved))
+
+    def test_sr_4_03_rejects_invalid_setup_inputs(self):
+        with self.assertRaisesRegex(ValueError, "today"):
+            registry.first_run_state(self.db, self.vault, "2026-02-30")
+        with self.assertRaisesRegex(ValueError, "outside the repository"):
+            registry.first_run_state(self.db, self.program / "vault", _TODAY)
+
+    def test_sr_4_03_loads_standard_json_corrections_in_order(self):
+        for path in (_SEED, self.corrections, self.companion):
+            self.assertIsInstance(json.loads(path.read_text(encoding="utf-8")), list)
+        expected = dict.fromkeys(("bc-courts", "bc-provincial-court", "justice-laws", "justice-laws-xml", "canlii"), 2)
+        self.assertEqual(self.seed(), expected)
+        self.assertEqual(registry.load_seed_sources(self.db, self.companion, "Example Writer"), {"canlii": 2})
+        bundled = registry._bundled_source_entries(_SEED, self.corrections)
+        self.assertEqual(bundled["canlii"]["limit_per_second"], 1)
+        self.assertEqual(bundled["canlii"]["limit_per_day"], 200)
+        self.assertFalse(bundled["canlii"]["verified"])
+        court = registry.court_link_out("bc-courts", "Jane Roe v John Doe")
+        self.assertEqual(court["terms_url"], bundled["bc-courts"]["terms_url"])
+
+    def test_sr_4_04_local_screen_saves_and_checks_keys_with_the_registered_adapters(self):
+        port = self.serve_ui()
+        page_status, headers, page = self.request(port, "/")
+        self.assertEqual(page_status, 200)
+        self.assertIn(b"Your sources and free keys", page)
+        self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
+        status, _, state = self.request(port, "/api/legal/sources")
+        self.assertEqual(status, 200)
+        self.assertTrue(state["first_run"])
+        self.assertIn("keys.html", legal_ui.check_legal_ui_files(str(self.program / "ui"))["files_checked"])
+        self.assertEqual(folder_check.check_ui_folder_against_plan(str(self.program / "ui"),
+                                                                 legal_ui.build_screen_handlers())["status"], "PASS")
+
+        base = self.serve_provider().replace("http:", "https:")
+        canlii = next(entry for entry in registry._registry_entries(self.db) if entry["source_id"] == "canlii")
+        for provider in ("canlii", "synthetic-provider"):
+            registry.register_source(self.db, {**canlii, "source_id": provider, "base_url": base,
+                                               "verified": True, "terms_read_on": datetime.now(timezone.utc).date().isoformat()},
+                                     "Example Writer")
+        self.responses["/v1/caseBrowse/en/"] = (200, b"{}", {})
+        self.responses["/"] = (200, b"{}", {})
+        for provider in ("canlii", "synthetic-provider"):
+            status, headers, saved = self.request(port, "/api/legal/keys", {
+                "action": "store", "source_id": provider, "key_text": self.value,
+            })
+            self.assertEqual((status, saved["status"], headers["Cache-Control"]), (200, "KEY_STORED", "no-store"))
+            self.assertEqual(saved["masked_key"], "****" + self.value[-4:])
+            status, _, checked = self.request(port, "/api/legal/keys", {"action": "check", "source_id": provider})
+            self.assertEqual((status, checked["status"]), (200, "KEY_OK"))
+            self.assertNotIn(self.value, repr((saved, checked)))
+        self.assertEqual(self.requests, [("/v1/caseBrowse/en/", {"api_key": [self.value]}, None),
+                                         ("/", {}, "Bearer " + self.value)])
+        self.assertIn(b"<h1>Legal workspace</h1>", self.request(port, "/")[2])
+
+    def test_sr_4_04_limits_key_posts_and_requires_warning_and_confirmation_before_retiring(self):
+        self.seed()
+        entry = next(item for item in registry._registry_entries(self.db) if item["source_id"] == "canlii")
+        registry.register_source(self.db, {**entry, "name": "Synthetic source " + self.value}, "Example Writer")
+        port = self.serve_ui()
+        store = {"action": "store", "source_id": "canlii", "key_text": self.value}
+        self.assertEqual(self.request(port, "/api/legal/keys", store, Origin="https://example.invalid")[0], 403)
+        self.assertEqual(self.request(port, "/api/legal/keys", store, Host=f"localhost:{port}")[0], 403)
+        self.assertEqual(self.request(port, "/api/legal/keys?extra=1", store)[0], 400)
+        self.assertFalse(self.vault.exists())
+        self.assertEqual(self.request(port, "/api/legal/keys", store)[0], 200)
+        key_file = self.vault / "keys" / "canlii.key"
+        key_file.chmod(0o644)
+        state = self.request(port, "/api/legal/sources")[2]
+        self.assertEqual(state["status"], "VAULT_UNAVAILABLE")
+        self.assertIn("may still show in exports", state["vault"]["retirement_warning"])
+        self.assertIn("Replace that key with the provider", state["vault"]["retirement_warning"])
+        self.assertEqual(self.request(port, "/api/legal/keys", {"action": "retire", "confirmed": False})[0], 400)
+        retired = self.request(port, "/api/legal/keys", {"action": "retire", "confirmed": True})[2]
+        self.assertEqual(retired["status"], "VAULT_RETIRED")
+        replacement = retired["setup"]["vault"]
+        self.assertEqual(replacement["state"], "NEW_FOLDER")
+        self.assertNotEqual(replacement["folder"], str(self.vault))
+        self.assertEqual(self.request(port, "/api/legal/sources")[2]["vault"], replacement)
+        with patch.object(registry, "_VAULTS", set()), patch.object(registry, "_OPENED_REGISTRIES", set()):
+            export = registry.export_source_registry(self.db)
+        self.assertIn("Synthetic source ****" + self.value[-4:], export)
+        self.assertNotIn(self.value, repr((retired, export)))
+        self.assertTrue(key_file.is_file())
+
+    def test_sr_4_05_extracted_clean_copy_loads_seeds_and_passes_standalone_tests(self):
+        program = self.copy_program()
+        private_case = program / "code" / "case-files" / "notes.py"
+        private_case.parent.mkdir()
+        case_note = ("# Private synthetic orchard note " + token_hex(12)).encode()
+        private_case.write_bytes(case_note)
+        case_db = program / "state" / "synthetic.db"
+        core.init_uclrcde_db_and_register_matter(case_db, "MATTER-SYNTH-SR4", "Synthetic notes", "BC", "Small Claims", "APPLICANT")
+        self.seed(case_db)
+        registry.store_source_key(self.vault, "canlii", self.value, db_path=case_db)
+        for name in ("sample.key", "sample.check", "sample.check.json", "synthetic.db", "session.log"):
+            (program / "code" / name).write_text("Synthetic private artifact", encoding="utf-8")
+
+        archive_path = self.folder / "share.zip"
+        result = registry.build_clean_copy(program, archive_path)
+        self.assertEqual(result["status"], "OK", result)
+        extracted = self.folder / "extracted"
+        with zipfile.ZipFile(archive_path) as archive:
+            archive.extractall(extracted)
+        self.assertIn("ui/keys.html", result["files"])
+        for filename in result["files"]:
+            self.assertFalse(filename.endswith((".key", ".check", ".check.json", ".db", ".log")), filename)
+            segments = set(Path(filename).parts)
+            self.assertFalse(segments & {"state", "source-vault", "case-files", "plan"}, filename)
+            data = (extracted / filename).read_bytes()
+            self.assertFalse(self.value.encode() in data, filename)
+            self.assertFalse(case_note in data, filename)
+
+        code = extracted / "code"
+        copied_db = self.folder / "copied-registry.db"
+        for name in (_SEED.name, self.corrections.name, self.companion.name):
+            copied_seed = code / name
+            self.assertIsInstance(json.loads(copied_seed.read_text(encoding="utf-8")), list)
+            registry.load_seed_sources(copied_db, copied_seed, "Example Reader")
+        self.assertEqual(registry.export_source_registry(copied_db), registry.export_source_registry(case_db))
+        self.assertEqual(registry.scan_for_secrets(extracted, self.vault), [])
+
+        # The extracted proof also builds and checks a ZIP. Only the nested test invocation stops there.
+        if os.environ.get("UCLRCDE_SR4_PROOF_CHILD") != "1":
+            test_files = sorted(code.glob("test_*.py"))
+            self.assertEqual({path.name for path in test_files}, {path.name for path in (self.program / "code").glob("test_*.py")})
+
+            def run(path):
+                environment = dict(os.environ, UCLRCDE_SR4_PROOF_CHILD="1", PYTHONDONTWRITEBYTECODE="1",
+                                   UCLRCDE_DATA_ROOT=str(self.folder / path.stem))
+                done = subprocess.run([sys.executable, path.name], cwd=code, env=environment,
+                                      capture_output=True, text=True, timeout=90)
+                return path.name, done
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                failures = {name: done.stdout + done.stderr for name, done in pool.map(run, test_files) if done.returncode}
+            self.assertEqual(failures, {})
+
+    def test_sr_4_05_refuses_a_copy_with_a_program_file_linked_to_private_data(self):
+        program = self.copy_program()
+        private = self.folder / "synthetic.txt"
+        private.write_text("Synthetic private notes", encoding="utf-8")
+        (program / "code" / "test_link.py").symlink_to(private)
+        target = self.folder / "share.zip"
+        self.assertEqual(registry.build_clean_copy(program, target)["status"], "REFUSED")
+        self.assertFalse(target.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

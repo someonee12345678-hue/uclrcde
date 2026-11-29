@@ -204,3 +204,10 @@
 
   start();
 })();
+
+(function () {
+  const link = document.createElement("a");
+  link.href = "/keys.html";
+  link.textContent = "Sources and free keys";
+  document.querySelector("header").after(link);
+})();
