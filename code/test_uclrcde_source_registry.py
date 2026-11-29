@@ -884,6 +884,7 @@ class UclrcdeBatchSR3Tests(unittest.TestCase):
                 report = registry.key_report(self.db, self.vault)["sources"][0]
                 self.assertEqual(report["last_result"], expected)
                 self.assertEqual(report["last_checked_at"], checked["checked_at"])
+                self.now += 1
         self.assertEqual(self.requests, [(self.key_path, {"api_key": [self.key]}, None)] * 4)
         log = self.rows("SELECT reason FROM source_request_log")
         self.assertTrue(all(self.key_path in reason for (reason,) in log))
@@ -919,12 +920,14 @@ class UclrcdeBatchSR3Tests(unittest.TestCase):
                 self.assertEqual(result["status"], "FORMAT_ERROR")
                 self.assertNotIn(keyed_url, repr(result))
                 self.assertNotIn(self.key, repr(result))
+                self.now += 1
         self.assertEqual(self.rows("SELECT name FROM sqlite_schema WHERE name = 'canlii_case_metadata'"), [])
         audit = self.rows("SELECT * FROM source_request_log")
         self.assertNotIn("api_key", repr(audit))
         self.assertNotIn(self.key, repr(audit))
 
     def test_sr_3_03_corrections_are_new_versions_and_court_links_keep_case_name_local(self):
+        self.assertEqual(self.versions.pop("canlii"), 2)
         self.assertEqual(self.versions, dict.fromkeys(("bc-courts", "bc-provincial-court", "justice-laws",
                                                       "justice-laws-xml"), 2))
         report = registry.export_source_registry(self.db)
@@ -1043,6 +1046,60 @@ class UclrcdeBatchSR3Tests(unittest.TestCase):
             self.assertIn(doc_id, refused["reason"])
             self.assertNotIn(text, repr(refused))
         self.assertEqual(self.requests, [])
+
+
+    def test_sr_3_01_locked_acts_and_regulations_supply_licence_and_link_to_receipts(self):
+        from uclrcde_filing import build_receipt
+        from uclrcde_oracle import source_notice_for
+
+        self.register_adapter("bc-laws")
+        self.make_bc_document()
+        regulation_path = self.document_path.replace("synthetic-doc-0", "synthetic-reg-0")
+        self.responses[regulation_path] = (200, b"""
+          <reg:regulation xmlns:reg="http://www.gov.bc.ca/2013/legislation/regulation">
+            <reg:title>Synthetic Lantern Regulation</reg:title>
+            <reg:content><text>The synthetic orchard has a lantern.</text></reg:content>
+          </reg:regulation>""", {})
+        for item_id, path, dataset in (("synthetic-doc-0", self.document_path, "LEGISLATION-BC"),
+                                       ("synthetic-reg-0", regulation_path, "REGULATIONS-BC")):
+            with self.subTest(dataset=dataset):
+                selected = ("synthetic-index", item_id)
+                result = self.lookup_bc(document=selected)
+                self.assertEqual(result["status"], "LOCKED")
+                doc_id = result["document"]["doc_id"]
+                receipt = build_receipt(self.db, self.matter, "Synthetic filing text.", [doc_id], [],
+                                        "Example Reviewer", _TODAY)
+                self.assertIn(BC_KPL_STATEMENT, source_notice_for(self.db, doc_id))
+                link = self.base_url.replace("http:", "https:") + path
+                self.assertEqual(receipt["sources"][0]["link"], link)
+                self.assertIn(BC_KPL_STATEMENT, receipt["sources"][0]["notice"])
+
+                self.now += 1
+                retry = self.lookup_bc(document=selected)
+                self.assertTrue(retry["document"]["already_locked"])
+                with closing(sqlite3.connect(self.db)) as conn:
+                    rows = conn.execute(
+                        "SELECT dataset, upstream_license, source_url, fetched_at FROM source_provenance WHERE doc_id = ?",
+                        (doc_id,),
+                    ).fetchall()
+                self.assertEqual(rows, [(dataset, "King's Printer Licence – British Columbia", link,
+                                         result["provenance"]["fetched_at"])])
+
+    def test_sr_3_02_seeded_canlii_limit_refuses_the_second_request_inside_the_window(self):
+        # Preserve the seeded limits while enabling the synthetic loopback provider.
+        self.register_adapter("canlii", verified=True)
+        self.store_key()
+        self.make_case_metadata()
+        self.assertEqual(self.lookup_case()["status"], "OK")
+        self.assertEqual(self.lookup_case()["status"], "RATE_LIMIT_REACHED")
+        self.assertEqual(self.requests, [(self.case_path, {"api_key": [self.key]}, None)])
+
+        self.assertEqual(self.versions["canlii"], 2)
+        (entry_json,) = self.rows("SELECT entry_json FROM source_registry WHERE source_id = 'canlii' AND version = 2")[0]
+        entry = json.loads(entry_json)
+        self.assertEqual((entry["limit_per_second"], entry["limit_per_day"]), (1, 200))
+        self.assertIn("engine", entry["notes"])
+        self.assertFalse(entry["verified"])
 
 
 if __name__ == "__main__":

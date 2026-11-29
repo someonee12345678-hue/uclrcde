@@ -88,3 +88,28 @@
     "notes": "Official consolidated federal Acts and Regulations, with git history. Open Government Licence – Canada."
   }
 ]
+
+[
+  {
+    "source_id": "canlii",
+    "name": "CanLII",
+    "owner": "Canadian Legal Information Institute",
+    "access": "api",
+    "base_url": "https://api.canlii.org",
+    "needs_key": true,
+    "key_signup_url": "https://www.canlii.org/en/feedback/feedback.html",
+    "cost_text": "API terms and cost are unverified.",
+    "limit_per_day": 200,
+    "limit_per_second": 1,
+    "allowed_uses": [
+      "look_up"
+    ],
+    "bulk_allowed": false,
+    "required_notice": "",
+    "terms_url": "https://www.canlii.org/en/info/terms.html",
+    "terms_read_on": "2026-11-28",
+    "verified": false,
+    "checked_by": "Muse",
+    "notes": "Metadata lookup only. The terms page returned HTTP 403 on the review date. The engine sets these local limits: one request per second and 200 per UTC day."
+  }
+]

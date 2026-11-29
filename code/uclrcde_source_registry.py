@@ -1709,3 +1709,128 @@ def _label_answer_sources(db_path, answer):
 def label_answer_sources(answer, db_path):
     """Label every distinct document cited by label_answer, or withhold the answer if a label is missing."""
     return _label_answer_sources(db_path, answer)
+
+
+# SR-3 review follow-up: share CiviX provenance with the notice and receipt readers.
+from uclrcde_sources import _ensure_tables
+
+
+_SR3_CIVIX_DOCUMENT = _civix_document
+_SR3_BC_LAWS_LOOKUP = bc_laws_lookup
+_CIVIX_DATASET = ContextVar("civix_dataset", default=None)
+_CIVIX_LICENCE = "King's Printer Licence – British Columbia"
+
+
+def _civix_document(root):
+    parsed = _SR3_CIVIX_DOCUMENT(root)
+    kind = root.tag.rsplit("}", 1)[-1]
+    _CIVIX_DATASET.set("REGULATIONS-BC" if kind == "regulation" else "LEGISLATION-BC")
+    return parsed
+
+
+@wraps(_SR3_BC_LAWS_LOOKUP)
+def bc_laws_lookup(*args, **kwargs):
+    scope = _CIVIX_DATASET.set(None)
+    try:
+        return _SR3_BC_LAWS_LOOKUP(*args, **kwargs)
+    finally:
+        _CIVIX_DATASET.reset(scope)
+
+
+def _lock_civix_document(db_path, matter, ids, title, text, source_url, timestamp):
+    _without_stored_key([matter, *ids, title, text, source_url])
+    dataset = _CIVIX_DATASET.get()
+    source_type = "UNOFFICIAL_COPY_BC_LAWS"
+    doc_id = ":".join(("BC-LAWS", matter, *ids, core._sha256_text(text)))
+    _ensure_tables(db_path)
+    try:
+        locked = core.ingest_and_lock_legal_source_document(db_path, matter, doc_id, title, text, source_type)
+    except sqlite3.IntegrityError:
+        # A concurrent fetch may have sealed the same copy first.
+        locked = core.ingest_and_lock_legal_source_document(db_path, matter, doc_id, title, text, source_type)
+
+    with closing(open_uclrcde_db(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        sealed = core._verified_document(conn, doc_id)
+        if (sealed["title"], sealed["source_type"]) != (title, source_type):
+            raise ValueError("The locked document does not match this BC Laws copy.")
+        conn.execute(_BC_LAWS_PROVENANCE)
+        conn.execute(
+            "INSERT INTO bc_laws_provenance VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(doc_id) DO NOTHING",
+            (doc_id, *ids, title, source_url, BC_KPL_STATEMENT, timestamp.isoformat()),
+        )
+        source_url, licence, fetched_at = conn.execute(
+            "SELECT source_url, licence, fetched_at FROM bc_laws_provenance WHERE doc_id = ?", (doc_id,),
+        ).fetchone()
+        # Use the first fetch's provenance when refetching a copy sealed before this fix.
+        licence_layers = json.dumps({"text": _CIVIX_LICENCE}, ensure_ascii=False)
+        conn.execute(
+            "INSERT INTO source_provenance (doc_id, citation, dataset, source_url, upstream_license, "
+            "license_layers, noncommercial, label, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(doc_id) DO NOTHING",
+            (doc_id, title, dataset, source_url, _CIVIX_LICENCE, licence_layers, 0, licence, fetched_at),
+        )
+        shared = conn.execute(
+            "SELECT dataset, source_url, upstream_license, fetched_at FROM source_provenance WHERE doc_id = ?",
+            (doc_id,),
+        ).fetchone()
+        if tuple(shared) != (dataset, source_url, _CIVIX_LICENCE, fetched_at):
+            raise ValueError("Existing provenance does not match this BC Laws copy.")
+    return _base_result("LOCKED", "BC Laws text was sealed in the matter.",
+                        document={**locked, "required_notice": BC_KPL_STATEMENT},
+                        provenance={"doc_id": doc_id, "civix_index_id": ids[0], "civix_document_id": ids[1],
+                                    "title": title, "source_url": source_url, "licence": licence,
+                                    "fetched_at": fetched_at})
+
+
+_SR3_LOAD_SEED_SOURCES = load_seed_sources
+
+
+def _read_correction_entries(path):
+    """Read the corrections as successive JSON arrays in append order."""
+    decoder = json.JSONDecoder()
+    text = path.read_text(encoding="utf-8").lstrip()
+    if not text:
+        raise ValueError("The corrections seed must contain a JSON list of source entries.")
+    entries = []
+    while text:
+        block, end = decoder.raw_decode(text)
+        if not isinstance(block, list):
+            raise ValueError("Each corrections block must contain a JSON list of source entries.")
+        entries.extend(block)
+        text = text[end:].lstrip()
+    return entries
+
+
+@_with_recorded_vaults
+@_masked_registry_call
+def _load_correction_entries(db_path, path, written_by):
+    writer = _required_text(_without_stored_key(written_by), "written_by")
+    try:
+        entries = _read_correction_entries(path)
+    except (OSError, ValueError) as exc:
+        raise ValueError("seed_path must point to readable JSON corrections") from exc
+    checked = [_checked_entry(entry) for entry in entries]
+    with closing(_open_registry(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return {entry["source_id"]: _register_source_version(conn, entry, writer) for entry in checked}
+
+
+def load_seed_sources(db_path, seed_path, written_by, *, vault_dir=None):
+    """Register seed versions. The SR-3 corrections file supports appended JSON arrays."""
+    try:
+        path = Path(seed_path)
+    except TypeError:
+        path = None
+    if path is not None and path.name == _SOURCE_CORRECTIONS.name:
+        return _load_correction_entries(db_path, path, written_by, vault_dir=vault_dir)
+    return _SR3_LOAD_SEED_SOURCES(db_path, seed_path, written_by, vault_dir=vault_dir)
+
+
+def _bundled_source_entries(*paths):
+    entries = {}
+    for path in paths:
+        source_list = (_read_correction_entries(path) if path.name == _SOURCE_CORRECTIONS.name
+                       else json.loads(path.read_text(encoding="utf-8")))
+        entries.update((entry["source_id"], entry) for entry in source_list)
+    return entries
