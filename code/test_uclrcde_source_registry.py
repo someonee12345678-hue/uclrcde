@@ -271,5 +271,290 @@ class UclrcdeBatchSR1Tests(unittest.TestCase):
             registry.export_source_registry(self.db.parent)
 
 
+import stat
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class UclrcdeBatchSR2Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: K = V -> keyring")
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.vault = self.folder / "device"
+        self.db = self.folder / "sources.db"
+        self.source = "synthetic-keyed"
+        self.secret = "synthetic-local-example-8862"
+        self.now = datetime(2026, 11, 29, tzinfo=timezone.utc).timestamp()
+        self.enterContext(patch.object(registry, "_VAULTS", set()))
+        self.enterContext(patch.object(registry, "_RATE_STATE", {}))
+
+    def register(self, **changes):
+        entry = {
+            "source_id": self.source, "name": "Synthetic Search", "owner": "Example Publisher",
+            "access": "api", "base_url": "https://legal.example.invalid", "needs_key": True,
+            "key_signup_url": "https://legal.example.invalid/signup", "cost_text": "Synthetic free access",
+            "limit_per_day": None, "limit_per_second": None, "allowed_uses": ["look_up"],
+            "bulk_allowed": False, "required_notice": "Synthetic notice", "verified": True,
+            "terms_url": "https://legal.example.invalid/terms", "terms_read_on": _TODAY,
+            "checked_by": "Example Checker", "notes": "Search the synthetic public index.", **changes,
+        }
+        return registry.register_source(self.db, entry, "Example Writer")
+
+    def store(self, value=None):
+        if value is None:
+            value = self.secret
+        return registry.store_source_key(self.vault, self.source, value)
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def serve(self):
+        received = []
+
+        class ProbeHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                received.append((self.path, self.headers.get("Authorization")))
+                status = int(self.path.strip("/").split("?")[0])
+                self.send_response(status)
+                if status == 302:
+                    self.send_header("Location", "/200")
+                self.end_headers()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ProbeHandler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        host = f"127.0.0.1:{server.server_port}"
+        return "https://" + host, "http://" + host, received
+
+    def check(self, url):
+        return registry.check_source_key(self.db, self.vault, self.source, url, self.clock, self.sleep)
+
+    def device_gate(self, purpose="look_up", approved=True, **options):
+        return registry.device_gate_source_request(self.db, self.vault, self.source, purpose, approved,
+                                                   _TODAY, self.clock, self.sleep, **options)
+
+    def test_sr_2_01_stores_and_replaces_private_key_on_device(self):
+        self.assertEqual(self.store(), {"status": "KEY_STORED", "masked_key": "****8862", "encrypted": False})
+        keys = self.vault / "keys"
+        key_file = keys / f"{self.source}.key"
+        self.assertEqual(stat.S_IMODE(keys.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(key_file.stat().st_mode), 0o600)
+        self.assertEqual(key_file.read_text(encoding="utf-8"), self.secret)
+        self.assertFalse(self.db.exists())
+        self.assertEqual(self.store("new-synthetic-example")['masked_key'], "****mple")
+        self.assertEqual(key_file.read_text(encoding="utf-8"), "new-synthetic-example")
+        self.assertEqual(list(keys.iterdir()), [key_file])
+        self.assertIsNone(registry.KEY_ENCRYPTION_ADAPTER)
+
+    def test_sr_2_01_rejects_bad_keys_inside_repo_and_linked_storage(self):
+        for bad_key in ("", "two words", "line\nbreak", "tab\tgap", "x" * 513, None):
+            with self.subTest(bad_key=repr(bad_key)), self.assertRaisesRegex(ValueError, "key_text"):
+                registry.store_source_key(self.vault, self.source, bad_key)
+        with self.assertRaisesRegex(ValueError, "source_id"):
+            registry.store_source_key(self.vault, "../../outside", self.secret)
+        with self.assertRaisesRegex(ValueError, "outside the repository"):
+            registry.store_source_key(Path(registry.__file__).resolve().parent, self.source, self.secret)
+        alias = self.folder / "repository-alias"
+        alias.symlink_to(Path(registry.__file__).resolve().parent, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "outside the repository"):
+            registry.store_source_key(alias, self.source, self.secret)
+        external = self.folder / "other"
+        external.mkdir(mode=0o700)
+        self.vault.mkdir()
+        (self.vault / "keys").symlink_to(external, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "private keys folder"):
+            self.store()
+        self.assertEqual(list(external.iterdir()), [])
+
+    def test_sr_2_02_setup_lists_only_keyed_sources_and_storage_state(self):
+        self.register()
+        self.register(source_id="synthetic-free", needs_key=False, key_signup_url=None)
+        before = registry.key_setup_steps(self.db, self.vault)
+        self.assertFalse(before["encrypted"])
+        self.assertEqual(len(before["sources"]), 1)
+        entry = before["sources"][0]
+        self.assertEqual(entry["name"], "Synthetic Search")
+        self.assertEqual(entry["why"], "Search the synthetic public index.")
+        self.assertEqual(entry["cost_text"], "Synthetic free access")
+        self.assertEqual(entry["key_signup_url"], "https://legal.example.invalid/signup")
+        self.assertIn("Paste the access key", entry["what_to_paste"])
+        self.assertEqual(entry["where_kept"], str(self.vault / "keys" / f"{self.source}.key"))
+        self.assertFalse(entry["key_stored"])
+        self.store()
+        after = registry.key_setup_steps(self.db, self.vault)
+        self.assertTrue(after["sources"][0]["key_stored"])
+        self.assertNotIn(self.secret, repr(after))
+
+    def test_sr_2_02_rejects_a_key_file_that_is_readable_by_others(self):
+        self.register()
+        self.store()
+        (self.vault / "keys" / f"{self.source}.key").chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "0600"):
+            registry.key_setup_steps(self.db, self.vault)
+
+    def test_sr_2_03_device_status_and_gate_keep_the_other_rules(self):
+        self.register(limit_per_day=1)
+        self.assertEqual(registry.source_status(self.db, self.source, _TODAY)["status"], "NEEDS_KEY")
+        self.assertEqual(registry.device_source_status(self.db, self.vault, self.source, _TODAY)["status"], "NEEDS_KEY")
+        self.assertEqual(self.device_gate()["status"], "NEEDS_KEY")
+        self.store()
+        self.assertEqual(registry.source_status(self.db, self.source, _TODAY)["status"], "NEEDS_KEY")
+        legacy = registry.gate_source_request(self.db, self.source, "look_up", True, _TODAY, self.clock, self.sleep)
+        self.assertEqual(legacy["status"], "NEEDS_KEY")
+        self.assertEqual(registry.device_source_status(self.db, self.vault, self.source, _TODAY)["status"], "READY")
+        self.assertEqual(self.device_gate(purpose="store_copy")["status"], "PURPOSE_NOT_ALLOWED")
+        self.assertEqual(self.device_gate(approved=False)["status"], "NEEDS_APPROVAL")
+        self.assertEqual(self.device_gate(bulk=True)["status"], "BULK_NOT_ALLOWED")
+        self.assertEqual(self.device_gate()["status"], "ALLOWED")
+        self.assertEqual(self.device_gate()["status"], "DAILY_CAP_REACHED")
+        self.register(verified=False)
+        self.assertEqual(registry.device_source_status(self.db, self.vault, self.source, _TODAY)["status"], "NOT_VERIFIED")
+        self.assertEqual(self.device_gate()["status"], "NOT_VERIFIED")
+        other_vault = self.folder / "another-device"
+        self.register()
+        self.assertEqual(registry.device_source_status(self.db, other_vault, self.source, _TODAY)["status"], "NEEDS_KEY")
+
+    def test_sr_2_03_probes_once_and_records_each_of_the_four_results(self):
+        base, local, received = self.serve()
+        self.register(base_url=base)
+        self.assertEqual(self.check(local + "/200")["status"], "KEY_REJECTED")
+        self.assertEqual(received, [])
+        self.store()
+        cases = {200: "KEY_OK", 401: "KEY_REJECTED", 403: "KEY_REJECTED", 429: "LIMIT_REACHED",
+                 302: "UNREACHABLE", 500: "UNREACHABLE"}
+        for status, expected in cases.items():
+            with self.subTest(status=status):
+                result = self.check(f"{local}/{status}")
+                self.assertEqual(result["status"], expected)
+                self.assertFalse(result["encrypted"])
+                self.assertNotIn(self.secret, repr(result))
+        self.assertEqual(received, [(f"/{status}", f"Bearer {self.secret}") for status in cases])
+        with closing(sqlite3.connect(self.db)) as conn:
+            rows = conn.execute("SELECT purpose, result FROM source_request_log ORDER BY rowid").fetchall()
+        self.assertEqual(rows, [("look_up", "NEEDS_KEY")] + [("look_up", "ALLOWED")] * len(cases))
+
+    def test_sr_2_03_blocks_wrong_origin_unsafe_url_and_exhausted_gate_before_network(self):
+        base, local, received = self.serve()
+        self.register(base_url=base)
+        self.store()
+        for url in ("https://different.example.invalid/200", f"{local}/200?test={self.secret}",
+                    local.replace("127.0.0.1", "user@127.0.0.1") + "/200", local + "/200#unused", False):
+            with self.subTest(url=url):
+                self.assertEqual(self.check(url)["status"], "UNREACHABLE")
+        self.register(base_url=base, limit_per_day=0)
+        self.assertEqual(self.check(local + "/200")["status"], "LIMIT_REACHED")
+        self.assertEqual(received, [])
+
+    def test_sr_2_04_masks_all_module_outputs_and_stored_log_rows(self):
+        self.register(name=f"Synthetic index {self.secret}")
+        self.register(source_id=self.secret, needs_key=False, key_signup_url=None)
+        seed = self.folder / "seed.json"
+        seed.write_text("[]", encoding="utf-8")
+        other = "synthetic-other-example-5575"
+        outputs = [self.store(), registry.store_source_key(self.vault, "another-source", other)]
+        mask = registry.mask_secrets(f"{self.secret}/{other}/{self.secret}", self.vault)
+        self.assertEqual(mask, "****8862/****5575/****8862")
+        exported = registry.export_source_registry(self.db)
+        report = registry.key_report(self.db, self.vault)
+        self.assertIn("****8862", exported)
+        self.assertIn("****8862", repr(report))
+        outputs.extend([
+            mask, self.register(source_id="safe-name"), registry.load_seed_sources(self.db, seed, "Example Writer"),
+            registry.source_status(self.db, self.source, _TODAY), exported,
+            registry.key_setup_steps(self.db, self.vault), report,
+            registry.device_source_status(self.db, self.vault, self.source, _TODAY), self.device_gate(), self.check(False),
+            registry.gate_source_request(self.db, self.secret, "look_up", True, _TODAY, self.clock, self.sleep),
+            registry.remove_source_key(self.vault, "another-source"),
+        ])
+        with closing(sqlite3.connect(self.db)) as conn:
+            log = conn.execute("SELECT * FROM source_request_log ORDER BY rowid").fetchall()
+        self.assertEqual(log[-1][1], "****8862")
+        for output in [*outputs, log]:
+            self.assertNotIn(self.secret, repr(output))
+            self.assertNotIn(other, repr(output))
+
+    def test_sr_2_04_rejections_keep_stored_keys_out_of_errors_and_registry_writes(self):
+        self.store()
+        self.assertEqual(registry.export_source_registry(self.db), "")
+        seed = self.folder / "invalid.json"
+        seed.write_text(json.dumps([{"source_id": self.secret}]), encoding="utf-8")
+        calls = (
+            lambda: self.register(name=self.secret),
+            lambda: registry.load_seed_sources(self.db, seed, self.secret),
+            lambda: registry.source_status(self.db, [self.secret], _TODAY),
+            lambda: registry.device_source_status(self.db, self.vault, self.source, self.secret),
+            lambda: registry.export_source_registry(self.folder),
+            lambda: registry.key_report(self.folder, self.vault),
+            lambda: registry.key_setup_steps(self.folder, self.vault),
+            lambda: registry.store_source_key(self.vault, self.secret + "/", self.secret),
+            lambda: registry.remove_source_key(self.vault, self.secret + "/"),
+            lambda: registry.mask_secrets([self.secret], self.vault),
+        )
+        for call in calls:
+            with self.assertRaises(ValueError) as raised:
+                call()
+            self.assertNotIn(self.secret, str(raised.exception))
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM source_registry").fetchone()[0], 0)
+        with patch.object(registry, "_open_registry", side_effect=OSError(f"Synthetic error {self.secret}")):
+            for call in (lambda: registry.export_source_registry(self.db),
+                         lambda: registry.key_report(self.db, self.vault), self.device_gate):
+                with self.assertRaisesRegex(OSError, r"Synthetic error \*\*\*\*8862") as raised:
+                    call()
+                self.assertNotIn(self.secret, str(raised.exception))
+
+    def test_sr_2_04_short_keys_are_fully_hidden(self):
+        self.assertEqual(self.store("z9")['masked_key'], "****")
+        self.assertEqual(registry.mask_secrets("Before z9 after", self.vault), "Before **** after")
+
+    def test_sr_2_05_report_keeps_check_history_and_remove_only_removes_selected_key(self):
+        base, local, _ = self.serve()
+        self.register(base_url=base)
+        first = registry.key_report(self.db, self.vault)["sources"][0]
+        self.assertFalse(first["key_stored"])
+        self.assertIsNone(first["last_checked_at"])
+        self.store()
+        registry.store_source_key(self.vault, "synthetic-other", "synthetic-other-example")
+        checked = self.check(local + "/200")
+        report = registry.key_report(self.db, self.vault)
+        first = report["sources"][0]
+        self.assertTrue(first["key_stored"])
+        self.assertEqual(first["last_result"], "KEY_OK")
+        self.assertEqual(first["last_checked_at"], checked["checked_at"])
+        self.assertEqual(registry.remove_source_key(self.vault, self.source)["status"], "KEY_REMOVED")
+        after = registry.key_report(self.db, self.vault)["sources"]
+        self.assertFalse(after[0]["key_stored"])
+        self.assertEqual(after[0]["last_result"], "KEY_OK")
+        self.assertTrue(after[1]["key_stored"])
+        self.assertEqual(registry.remove_source_key(self.vault, self.source)["status"], "KEY_NOT_FOUND")
+        self.store("synthetic-replacement-4289")
+        self.assertIsNone(registry.key_report(self.db, self.vault)["sources"][0]["last_result"])
+
+    def test_sr_2_05_rejects_traversal_and_never_follows_key_symlinks(self):
+        self.store()
+        outside = self.folder / "outside.key"
+        outside.write_text("synthetic-protected-file", encoding="utf-8")
+        (self.vault / "keys" / "symlink.key").symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "source_id"):
+            registry.remove_source_key(self.vault, "../../outside")
+        with self.assertRaisesRegex(ValueError, "private file"):
+            registry.remove_source_key(self.vault, "symlink")
+        with self.assertRaisesRegex(ValueError, "private file"):
+            registry.key_report(self.db, self.vault)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "synthetic-protected-file")
+
+
 if __name__ == "__main__":
     unittest.main()
