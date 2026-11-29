@@ -346,6 +346,7 @@ class UclrcdeBatchSR2Tests(unittest.TestCase):
                                                    _TODAY, self.clock, self.sleep, **options)
 
     def test_sr_2_01_stores_and_replaces_private_key_on_device(self):
+        registry.export_source_registry(self.folder / "vault-registry.db")
         self.assertEqual(self.store(), {"status": "KEY_STORED", "masked_key": "****8862", "encrypted": False})
         keys = self.vault / "keys"
         key_file = keys / f"{self.source}.key"
@@ -374,6 +375,7 @@ class UclrcdeBatchSR2Tests(unittest.TestCase):
         external.mkdir(mode=0o700)
         self.vault.mkdir()
         (self.vault / "keys").symlink_to(external, target_is_directory=True)
+        registry.export_source_registry(self.db)
         with self.assertRaisesRegex(ValueError, "private keys folder"):
             self.store()
         self.assertEqual(list(external.iterdir()), [])
@@ -486,6 +488,7 @@ class UclrcdeBatchSR2Tests(unittest.TestCase):
             self.assertNotIn(other, repr(output))
 
     def test_sr_2_04_rejections_keep_stored_keys_out_of_errors_and_registry_writes(self):
+        registry.export_source_registry(self.db)
         self.store()
         self.assertEqual(registry.export_source_registry(self.db), "")
         seed = self.folder / "invalid.json"
@@ -516,6 +519,11 @@ class UclrcdeBatchSR2Tests(unittest.TestCase):
                 self.assertNotIn(self.secret, str(raised.exception))
 
     def test_sr_2_04_short_keys_are_fully_hidden(self):
+        while "z9" in str(self.vault):
+            self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp")))
+            self.vault = self.folder / "device"
+            self.db = self.folder / "sources.db"
+        registry.export_source_registry(self.db)
         self.assertEqual(self.store("z9")['masked_key'], "****")
         self.assertEqual(registry.mask_secrets("Before z9 after", self.vault), "Before **** after")
 
@@ -543,6 +551,7 @@ class UclrcdeBatchSR2Tests(unittest.TestCase):
         self.assertIsNone(registry.key_report(self.db, self.vault)["sources"][0]["last_result"])
 
     def test_sr_2_05_rejects_traversal_and_never_follows_key_symlinks(self):
+        registry.export_source_registry(self.db)
         self.store()
         outside = self.folder / "outside.key"
         outside.write_text("synthetic-protected-file", encoding="utf-8")
@@ -609,6 +618,63 @@ class UclrcdeBatchSR2Tests(unittest.TestCase):
         with patch.object(registry, "_VAULTS", set()), self.assertRaisesRegex(ValueError, "saved vault") as raised:
             registry.export_source_registry(self.db)
         self.assertNotIn(self.secret, str(raised.exception))
+
+    def test_sr_2_04_first_store_requires_a_registry_before_writing_a_key(self):
+        with patch.object(registry, "_OPENED_REGISTRIES", set()):
+            with self.assertRaisesRegex(ValueError, "Pass db_path.*no source registry"):
+                self.store()
+            self.assertFalse(self.vault.exists())
+            result = registry.store_source_key(self.vault, self.source, self.secret, db_path=self.db)
+        self.assertEqual(result["status"], "KEY_STORED")
+        with closing(sqlite3.connect(self.db)) as conn:
+            paths = conn.execute("SELECT vault_path FROM source_key_vaults").fetchall()
+        self.assertEqual(paths, [(str(self.vault.resolve()),)])
+
+    def test_sr_2_04_retires_a_missing_vault_only_after_explicit_confirmation(self):
+        self.register()
+        self.store()
+        with self.assertRaisesRegex(ValueError, "still readable"):
+            registry.forget_source_vault(self.db, self.vault, True)
+        offline = self.vault.rename(self.folder / "offline")
+        with self.assertRaisesRegex(ValueError, "recorded"):
+            registry.forget_source_vault(self.db, self.folder / "unknown", True)
+        for confirmation in (False, 1, "yes"):
+            with self.assertRaisesRegex(ValueError, "Confirm"):
+                registry.forget_source_vault(self.db, self.vault, confirmation)
+            with self.assertRaisesRegex(ValueError, "saved vault"):
+                registry.export_source_registry(self.db)
+        result = registry.forget_source_vault(self.db, self.vault, True)
+        self.assertEqual(result["status"], "VAULT_RETIRED")
+        self.assertRegex(result["reason"], r"Replace .* key .* provider")
+        self.assertIn("Synthetic Search", registry.export_source_registry(self.db))
+        with self.assertRaisesRegex(ValueError, "already retired"):
+            registry.forget_source_vault(self.db, self.vault, True)
+        with closing(sqlite3.connect(self.db)) as conn:
+            original = conn.execute("SELECT vault_path FROM source_key_vaults").fetchone()
+            retired = conn.execute("SELECT vault_path, retired_at FROM source_key_vault_retirements").fetchone()
+        self.assertEqual(original, (str(self.vault.resolve()),))
+        self.assertEqual(retired, (str(self.vault.resolve()), result["retired_at"]))
+        self.assertEqual(datetime.fromisoformat(retired[1]).utcoffset(), timedelta(0))
+        offline.rename(self.vault)
+        with self.assertRaisesRegex(ValueError, "retired.*new vault"):
+            self.store("synthetic-replacement-9301")
+
+    def test_sr_2_04_retiring_an_unreadable_vault_still_masks_other_vaults(self):
+        second_key = "synthetic-other-vault-5169"
+        self.register(name=f"Synthetic Search {second_key}")
+        self.store()
+        registry.store_source_key(self.folder / "second-device", "other-source", second_key)
+        key_file = self.vault / "keys" / f"{self.source}.key"
+        key_file.chmod(0o644)
+        with patch.object(registry, "_VAULTS", set()):
+            with self.assertRaisesRegex(ValueError, "saved vault"):
+                self.device_gate()
+            result = registry.forget_source_vault(self.db, self.vault, True)
+            self.assertEqual(result["status"], "VAULT_RETIRED")
+            report = registry.export_source_registry(self.db)
+        self.assertIn("Synthetic Search ****5169", report)
+        self.assertNotIn(second_key, report)
+        self.assertTrue(key_file.exists())
 
 
 if __name__ == "__main__":

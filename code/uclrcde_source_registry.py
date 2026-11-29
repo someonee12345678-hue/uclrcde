@@ -1016,3 +1016,151 @@ device_gate_source_request = _with_recorded_vaults(device_gate_source_request)
 key_setup_steps = _with_recorded_vaults(key_setup_steps)
 check_source_key = _with_recorded_vaults(check_source_key)
 key_report = _with_recorded_vaults(key_report)
+
+
+# SR-2-04 review follow-up: require a registry and preserve vault retirements.
+_SOURCE_VAULT_INDEX = "CREATE TABLE IF NOT EXISTS source_key_vaults (vault_path TEXT PRIMARY KEY NOT NULL)"
+_SOURCE_VAULT_RETIREMENTS = """
+CREATE TABLE IF NOT EXISTS source_key_vault_retirements (
+    vault_path TEXT PRIMARY KEY NOT NULL REFERENCES source_key_vaults(vault_path),
+    retired_at TEXT NOT NULL
+)
+"""
+_READ_SAVED_VAULT_KEYS = _recorded_vault_keys
+
+
+def _vault_table_exists(conn, name):
+    return conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (name,),
+    ).fetchone() is not None
+
+
+def _recorded_vaults(db_path):
+    if db_path is None:
+        return ()
+    try:
+        database = Path(db_path).resolve()
+        if not database.is_file():
+            return ()
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
+            if not _vault_table_exists(conn, "source_key_vaults"):
+                return ()
+            query = "SELECT vault_path FROM source_key_vaults AS saved"
+            if _vault_table_exists(conn, "source_key_vault_retirements"):
+                query += (
+                    " WHERE NOT EXISTS (SELECT 1 FROM source_key_vault_retirements AS retired"
+                    " WHERE retired.vault_path = saved.vault_path)"
+                )
+            return tuple(Path(row[0]) for row in conn.execute(query))
+    except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+        raise ValueError("The registry's saved vault paths could not be read.") from None
+
+
+def _recorded_vault_keys(vault):
+    try:
+        return _READ_SAVED_VAULT_KEYS(vault)
+    except ValueError:
+        raise ValueError(
+            "A saved vault could not be read. Restore the vault with folder mode 0700 and private file "
+            "mode 0600, or confirm its retirement."
+        ) from None
+
+
+def _vault_is_retired(conn, vault):
+    return _vault_table_exists(conn, "source_key_vault_retirements") and conn.execute(
+        "SELECT 1 FROM source_key_vault_retirements WHERE vault_path = ?", (str(vault),),
+    ).fetchone() is not None
+
+
+def _require_vault_for_storage(conn, vault):
+    if _vault_is_retired(conn, vault):
+        raise ValueError("This vault was retired. Choose a new vault folder for the replacement key.")
+
+
+@_mask_errors
+def store_source_key(vault_dir, source_id, key_text, *, db_path=None):
+    """Save a device key only when its vault can be recorded in a registry."""
+    vault = _vault_path(vault_dir)
+    filename = _key_filename(source_id)
+    key = _validated_key(key_text)
+    database = db_path if db_path is not None else _default_key_registry()
+    if database is None:
+        raise ValueError("Pass db_path when no source registry is open to save this key safely.")
+    scope = _REDACTION_DB.set(database)
+    try:
+        mask = _registry_redactor((key,))
+        if mask(str(vault)) != str(vault):
+            raise ValueError("The vault path must be free of stored keys.")
+        with closing(_open_registry(database)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            _require_vault_for_storage(conn, vault)
+            with _keys_directory(vault, create=True) as directory:
+                _local_file_info(directory, filename)
+                conn.execute(_SOURCE_VAULT_INDEX)
+                conn.execute("INSERT OR IGNORE INTO source_key_vaults (vault_path) VALUES (?)", (str(vault),))
+                # Commit the association before writing the key. Recheck it under the write lock.
+                conn.commit()
+                conn.execute("BEGIN IMMEDIATE")
+                _require_vault_for_storage(conn, vault)
+                _write_private_file(directory, filename, key)
+        return _device_result(_registry_redactor((key,)), "KEY_STORED", masked_key=_masked_key(key))
+    finally:
+        _REDACTION_DB.reset(scope)
+
+
+def _unavailable_vault_path(vault_dir):
+    try:
+        if not os.fspath(vault_dir):
+            raise ValueError
+        # Match the stored path even if it now points at a broken link.
+        return Path(os.path.abspath(vault_dir))
+    except (TypeError, ValueError, OSError):
+        raise ValueError("vault_dir must name a recorded vault folder.") from None
+
+
+def _find_saved_vault(conn, vault):
+    if not _vault_table_exists(conn, "source_key_vaults"):
+        return None
+    try:
+        resolved = vault.resolve()
+    except (OSError, RuntimeError):
+        resolved = vault
+    row = conn.execute(
+        "SELECT vault_path FROM source_key_vaults WHERE vault_path IN (?, ?) "
+        "ORDER BY (vault_path = ?) DESC LIMIT 1", (str(vault), str(resolved), str(vault)),
+    ).fetchone()
+    return Path(row[0]) if row else None
+
+
+@_mask_errors
+def forget_source_vault(db_path, vault_dir, confirmed):
+    """Retire a recorded vault that cannot be read, leaving its history in SQLite."""
+    if confirmed is not True:
+        raise ValueError("Confirm that you want to retire this vault and replace its key with the provider.")
+    vault = _unavailable_vault_path(vault_dir)
+    path_error = "That vault path is not recorded in this registry."
+    if db_path is None or not Path(db_path).is_file():
+        raise ValueError(path_error)
+    with closing(_open_registry(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        vault = _find_saved_vault(conn, vault)
+        if vault is None:
+            raise ValueError(path_error)
+        if _vault_is_retired(conn, vault):
+            raise ValueError("That saved vault is already retired.")
+        try:
+            _recorded_vault_keys(vault)
+        except ValueError:
+            pass
+        else:
+            raise ValueError("That saved vault is still readable and must remain active.")
+        retired_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        conn.execute(_SOURCE_VAULT_RETIREMENTS)
+        conn.execute(
+            "INSERT INTO source_key_vault_retirements (vault_path, retired_at) VALUES (?, ?)",
+            (str(vault), retired_at),
+        )
+    return _device_result(
+        _registry_redactor(), "VAULT_RETIRED", retired_at=retired_at,
+        reason="Replace the key with the provider and save the replacement in a new vault folder.",
+    )
