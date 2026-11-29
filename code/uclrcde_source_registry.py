@@ -1834,3 +1834,487 @@ def _bundled_source_entries(*paths):
                        else json.loads(path.read_text(encoding="utf-8")))
         entries.update((entry["source_id"], entry) for entry in source_list)
     return entries
+
+
+# Batch SR-4: clean copy and source setup.
+import hashlib
+import io
+import shutil
+import tempfile
+import time
+import zipfile
+
+
+_CANLII_CORRECTIONS = _SOURCE_CORRECTIONS.with_name("uclrcde_sources_seed_corrections_2026-11-29b.json")
+_SR3_LOAD_SOURCES = load_seed_sources
+_SR3_REDACTOR = _registry_redactor
+
+
+def _seed_paths(path):
+    if path.name == _SOURCE_CORRECTIONS.name:
+        companion = path.with_name(_CANLII_CORRECTIONS.name)
+        if companion.exists():
+            return path, companion
+    return (path,)
+
+
+def _seed_entries(paths):
+    for path in paths:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(entries, list):
+            raise ValueError("The seed must contain a JSON list of source entries.")
+        yield from entries
+
+
+@_with_recorded_vaults
+@_masked_registry_call
+def _load_split_corrections(db_path, paths, written_by):
+    writer = _required_text(_without_stored_key(written_by), "written_by")
+    try:
+        entries = list(_seed_entries(paths))
+    except (OSError, ValueError):
+        raise ValueError("seed_path must point to readable JSON corrections.") from None
+    checked = [_checked_entry(entry) for entry in entries]
+    with closing(_open_registry(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return {entry["source_id"]: _register_source_version(conn, entry, writer) for entry in checked}
+
+
+def load_seed_sources(db_path, seed_path, written_by, *, vault_dir=None):
+    """Register a seed. Loading the first corrections file also applies its companion when present."""
+    try:
+        paths = _seed_paths(Path(seed_path))
+    except TypeError:
+        paths = ()
+    if len(paths) == 2:
+        return _load_split_corrections(db_path, paths, written_by, vault_dir=vault_dir)
+    return _SR3_LOAD_SOURCES(db_path, seed_path, written_by, vault_dir=vault_dir)
+
+
+def _bundled_source_entries(*paths):
+    actual = dict.fromkeys(item for path in paths for item in _seed_paths(path))
+    return {entry["source_id"]: entry for entry in _seed_entries(actual)}
+
+
+def _retired_source_vaults(db_path):
+    if db_path is None:
+        return ()
+    database = Path(db_path).resolve()
+    if not database.is_file():
+        return ()
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
+        if not _vault_table_exists(conn, "source_key_vault_retirements"):
+            return ()
+        rows = conn.execute("SELECT vault_path FROM source_key_vault_retirements ORDER BY retired_at, vault_path")
+        return tuple(Path(row[0]) for row in rows)
+
+
+def _read_key_for_masking(filename, directory=None):
+    if not hasattr(os, "O_NOFOLLOW"):
+        return None
+    try:
+        descriptor = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(descriptor, "rb") as handle:
+            if stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raw = handle.read(4 * _KEY_LIMIT + 1)
+                if len(raw) <= 4 * _KEY_LIMIT:
+                    return _validated_key(raw.decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _readable_vault_keys(vault):
+    """Collect readable keys for redaction, including keys with unsafe file modes."""
+    if not hasattr(os, "O_NOFOLLOW"):
+        return set()
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        if not vault.is_absolute() or vault.is_relative_to(_REPOSITORY) or vault.resolve() != vault:
+            return set()
+        root = os.open(vault, flags)
+        try:
+            directory = os.open("keys", flags, dir_fd=root)
+        finally:
+            os.close(root)
+        try:
+            keys = {_read_key_for_masking(name, directory) for name in os.listdir(directory)
+                    if name.endswith(".key")}
+            keys.discard(None)
+            return keys
+        finally:
+            os.close(directory)
+    except (OSError, ValueError, RuntimeError):
+        return set()
+
+
+def _registry_redactor(extra=()):
+    keys = set(extra)
+    for vault in _retired_source_vaults(_REDACTION_DB.get()):
+        keys.update(_readable_vault_keys(vault))
+    return _SR3_REDACTOR(keys)
+
+
+@_mask_errors
+def mask_secrets(text, vault_dir):
+    """Mask every readable key from the given vault, including files with unsafe modes."""
+    if not isinstance(text, str):
+        raise ValueError("text must be a string.")
+    return _redactor(_readable_vault_keys(_vault_path(vault_dir)))(text)
+
+
+_KEY_LIKE_TEXT = re.compile(
+    r"(?i)\b(?:[a-z0-9]+[_-])*(?:key|token|secret)(?:[\"']?[ \t]*[:=][ \t]*|[ \t]+)"
+    r"[\"']?([a-z0-9+/_-]{24,}={0,2})(?![a-z0-9+/_=-])"
+)
+_DATABASE_NAME = re.compile(r"\.(?:db3?|sqlite3?)(?:-wal|-shm|-journal)?$", re.I)
+_SQLITE_HEADER = b"SQLite format 3\x00"
+# Exact (relative path, value SHA-256, reason) entries exempt only known synthetic matches.
+_SECRET_SCAN_EXCEPTIONS = (
+    ("code/test_uclrcde_source_registry.py", "4b92d335187efae3775406aff8f2d3b8569bc25bd3ab85c45a5b01c3da1da6cb",
+     "Made-up SR-2 key for local vault tests."),
+    ("code/test_uclrcde_source_registry.py", "beab5c1fd3676a4cd5bef83792ba34592714d72d13fad6a8b7720119995457cc",
+     "Made-up SR-2 key for the fresh-process vault test."),
+    ("code/test_uclrcde_source_registry.py", "2088daf76f9cbe3284d613172c67282fcb6025159a692c0c21ed6663a2684477",
+     "Made-up SR-2 key for the retirement test."),
+    ("code/test_uclrcde_source_registry.py", "2fb5a1f8788f79276dbeafc0711a141063d11a8f203a5e8499497641fcbcfffb",
+     "Base64-shaped part of the made-up SR-3 query-encoding key."),
+)
+_STAGED_COPY_KEYS = ContextVar("staged_copy_keys", default=())
+
+
+def _scan_key_values(vault_dir):
+    with _VAULTS_LOCK:
+        vaults = set(_VAULTS)
+        registries = tuple(_OPENED_REGISTRIES)
+    if vault_dir is not None:
+        vaults.add(_vault_path(vault_dir))
+    for db_path in registries:
+        try:
+            vaults.update(_recorded_vaults(db_path))
+            vaults.update(_retired_source_vaults(db_path))
+        except (OSError, ValueError, sqlite3.Error):
+            continue
+    keys = set(_STAGED_COPY_KEYS.get())
+    for vault in vaults:
+        keys.update(_readable_vault_keys(vault))
+    return keys
+
+
+def _secret_file_kind(path):
+    name = path.name.lower()
+    if name.endswith(".key"):
+        return "key_file"
+    if name.endswith((".check", ".check.json")):
+        return "key_check_file"
+    if _DATABASE_NAME.search(name):
+        return "database_file"
+    return None
+
+
+def _open_regular_file(path):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    handle = os.fdopen(os.open(path, flags), "rb")
+    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        handle.close()
+        raise OSError("A regular file is required.")
+    return handle
+
+
+def scan_for_secrets(root_dir, vault_dir):
+    """Return masked file and line hits for stored keys, likely keys and private file types."""
+    try:
+        root = Path(root_dir).resolve()
+    except (TypeError, ValueError, OSError, RuntimeError):
+        raise ValueError("root_dir must name a readable folder.") from None
+    if not root.is_dir():
+        raise ValueError("root_dir must name a readable folder.")
+    keys = _scan_key_values(vault_dir)
+    mask = _redactor(keys)
+    exceptions = {(file, digest) for file, digest, _reason in _SECRET_SCAN_EXCEPTIONS}
+    hits = []
+
+    def check_line(relative, line_number, line, report):
+        stored = {key for key in keys if key in line}
+        for key in sorted(stored):
+            report("stored_key", mask(key), line_number)
+        for match in _KEY_LIKE_TEXT.finditer(line):
+            value = match[1]
+            if not any(key in value for key in stored) and (relative, core._sha256_text(value)) not in exceptions:
+                report("key_like", mask(_masked_key(value)), line_number)
+
+    def unreadable(error):
+        file = Path(error.filename).relative_to(root).as_posix()
+        hits.append({"file": mask(file), "line": 1, "kind": "unreadable", "masked": "[unreadable]"})
+
+    for base, dirs, files in os.walk(root, onerror=unreadable):
+        for name in sorted(dirs + files):
+            path = Path(base) / name
+            relative = path.relative_to(root).as_posix()
+            filename = _KEY_LIKE_TEXT.sub(lambda match: match[0].replace(match[1], _masked_key(match[1])), mask(relative))
+
+            def report(kind, value, line=1):
+                hits.append({"file": filename, "line": line, "kind": kind, "masked": value})
+
+            if path.is_symlink():
+                report("symbolic_link", "[symbolic link]")
+                continue
+            if name in dirs:
+                continue
+            check_line(relative, 1, relative, report)
+            kind = _secret_file_kind(path)
+            if kind:
+                report(kind, "[private file]")
+            try:
+                with _open_regular_file(path) as handle:
+                    prefix = handle.peek(16)
+                    if prefix.startswith(_SQLITE_HEADER) and kind != "database_file":
+                        report("database_file", "[SQLite database]")
+                    if prefix.startswith((b"\xff\xfe", b"\xfe\xff")):
+                        lines = io.TextIOWrapper(handle, encoding="utf-16", errors="replace")
+                    else:
+                        lines = (line.decode("utf-8", errors="replace") for line in handle)
+                    for number, line in enumerate(lines, 1):
+                        check_line(relative, number, line, report)
+            except OSError:
+                report("unreadable", "[unreadable]")
+    return sorted(hits, key=lambda hit: (hit["file"], hit["line"], hit["kind"], hit["masked"]))
+
+
+_CLEAN_COPY_PRIVATE_DIRS = frozenset({
+    ".git", "__pycache__", "backups", "case_files", "case-files", "casefiles", "cases", "data",
+    "keys", "logs", "plan", "private", "state", "vault", "vaults",
+})
+_CLEAN_COPY_UI_TYPES = frozenset({".css", ".html", ".js", ".svg", ".webmanifest"})
+_CLEAN_COPY_SETUP = """# Set up UCLRCDE
+
+Use Python 3.11 or newer. Open a terminal in `code/` and run the following
+command. This example keeps the registry and its key vault outside the program folder.
+
+```sh
+python3 -B -c 'from pathlib import Path; from uclrcde_ui import run_legal_server; run_legal_server({"db_path": Path.home() / "uclrcde-device" / "sources.db", "ui_dir": "../ui"})'
+```
+
+Open `http://127.0.0.1:8530` in your browser. The Sources and free keys page
+lists what works without a key, and links to any provider's sign-up page.
+You can open the Legal workspace directly from that screen.
+
+The shipped registry uses `code/uclrcde_sources_seed.json` and both corrections
+files in `code/`. To check this copy, run any `python3 -B test_*.py` file by its
+exact filename from `code/`.
+
+This is procedural legal information, not legal advice.
+"""
+
+
+def _clean_copy_members(repo):
+    seed_names = {_SOURCE_SEED.name, _SOURCE_CORRECTIONS.name, _CANLII_CORRECTIONS.name}
+    required = {"README.md", "AGENTS.md", "ui/keys.html", "ui/keys.js", *("code/" + name for name in seed_names)}
+    names = {"AGENTS.md", "README.md"}
+
+    def fail(error):
+        raise error
+
+    for area in ("code", "ui"):
+        folder = repo / area
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError("The program folder needs regular code and ui directories.")
+        for base, dirs, files in os.walk(folder, onerror=fail):
+            dirs[:] = sorted(name for name in dirs if name.lower() not in _CLEAN_COPY_PRIVATE_DIRS)
+            if any((Path(base) / name).is_symlink() for name in dirs):
+                raise ValueError("A program directory is a symbolic link.")
+            for name in files:
+                path = Path(base) / name
+                if _secret_file_kind(path):
+                    continue
+                if (area == "code" and (path.suffix == ".py" or name in seed_names)
+                        or area == "ui" and path.suffix in _CLEAN_COPY_UI_TYPES):
+                    names.add(path.relative_to(repo).as_posix())
+    if not required <= names:
+        raise ValueError("The program folder is missing a required clean-copy file.")
+    paths = [repo / name for name in sorted(names)]
+    if any(path.is_symlink() or not path.is_file() for path in paths):
+        raise ValueError("A clean-copy member is missing or is a symbolic link.")
+    return paths
+
+
+def build_clean_copy(repo_dir, out_zip):
+    """Stage, scan and publish the clean ZIP. Return its file list and SHA-256 on success."""
+    try:
+        repo = Path(repo_dir).resolve()
+        target = Path(out_zip).absolute()
+        if target.suffix.lower() != ".zip" or not target.parent.is_dir():
+            raise ValueError("out_zip must name a ZIP in an existing output folder.")
+        if target.exists() or target.is_symlink():
+            raise ValueError("The output ZIP path is already in use.")
+        members = _clean_copy_members(repo)
+    except (TypeError, ValueError, OSError, RuntimeError):
+        return _base_result("REFUSED", "Choose a complete program folder and an unused ZIP path.")
+
+    try:
+        keys = {_read_key_for_masking(path) for path in repo.rglob("*.key") if path.is_file() and not path.is_symlink()}
+        keys.discard(None)
+        with tempfile.TemporaryDirectory(prefix="uclrcde-copy-", dir=target.parent) as temporary:
+            stage = Path(temporary) / "stage"
+            for path in members:
+                copy = stage / path.relative_to(repo)
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                with _open_regular_file(path) as source, copy.open("xb") as staged:
+                    shutil.copyfileobj(source, staged)
+            shutil.copyfile(stage / "code" / _SOURCE_SEED.name, stage / _SOURCE_SEED.name)
+            (stage / "SETUP.md").write_text(_CLEAN_COPY_SETUP, encoding="utf-8")
+            scope = _STAGED_COPY_KEYS.set(keys)
+            try:
+                hits = scan_for_secrets(stage, None)
+            finally:
+                _STAGED_COPY_KEYS.reset(scope)
+            if hits:
+                return _base_result("REFUSED", "The staged copy contains files or values that cannot be shared.", hits=hits)
+
+            names = sorted(path.relative_to(stage).as_posix() for path in stage.rglob("*") if path.is_file())
+            archive = Path(temporary) / "copy.zip"
+            with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                for name in names:
+                    bundle.write(stage / name, arcname=name)
+            with archive.open("rb") as handle:
+                digest = hashlib.file_digest(handle, "sha256").hexdigest()
+            os.link(archive, target)
+    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile):
+        return _base_result("REFUSED", "The clean ZIP could not be staged, checked and written.")
+    return _base_result("OK", "The clean ZIP is ready.", files=names, sha256=digest)
+
+
+_SOURCE_STATUS_WORDS = {
+    "READY": "Ready", "NEEDS_KEY": "Needs your free key", "LINK_OUT_ONLY": "Link only",
+}
+_VAULT_RETIREMENT_WARNING = (
+    "The old key may still show in exports if the engine can no longer read it for masking. "
+    "Replace that key with the provider before using a new vault folder."
+)
+
+
+def _default_source_vault(db_path):
+    directory = Path(db_path).resolve().parent / "source-vault"
+    if directory.is_relative_to(_REPOSITORY):
+        directory = Path.home() / "uclrcde-device" / "source-vault"
+    return directory
+
+
+def _seed_new_source_registry(db_path):
+    with closing(_open_registry(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM source_registry LIMIT 1").fetchone() is None:
+            paths = (_SOURCE_SEED, _SOURCE_CORRECTIONS, _CANLII_CORRECTIONS)
+            for entry in _seed_entries(paths):
+                _register_source_version(conn, _checked_entry(entry), "UCLRCDE bundled seed")
+
+
+@_with_recorded_vaults
+@_mask_errors
+def first_run_state(db_path, vault_dir, today):
+    """Report keyless routes, source and key status, and the next setup step."""
+    _parse_date(today, "today")
+    vault = _vault_path(vault_dir if vault_dir is not None else _default_source_vault(db_path))
+    _seed_new_source_registry(db_path)
+    if vault in _retired_source_vaults(db_path):
+        raise ValueError("Choose a new vault folder for a replacement key.")
+
+    routes = {}
+    for need in _ROUTE_SOURCES:
+        choices = best_available_route(db_path, None, need, today)["routes"]
+        routes[need] = [route for route in choices if route["status"] == "LINK_OUT_ONLY"
+                        or (route["status"] == "READY" and not route["needs_key"])]
+    entries = _registry_entries(db_path)
+    steps = key_setup_steps(db_path, vault)["sources"]
+    sources = []
+    with _keys_directory(vault) as directory:
+        for entry in entries:
+            source_id = entry["source_id"]
+            source = {field: entry[field] for field in ("source_id", "name", "cost_text", "needs_key", "key_signup_url")}
+            status = device_source_status(db_path, vault, source_id, today)
+            source.update(status=status["status"], status_text=_SOURCE_STATUS_WORDS.get(status["status"], "Not checked yet"),
+                          reason=status["reason"], key_stored=False)
+            if entry["needs_key"]:
+                key, identity = _read_source_key(directory, _key_filename(source_id))
+                checked_at, result = _last_key_check(directory, source_id, identity)
+                source.update(key_stored=key is not None, masked_key=_masked_key(key) if key is not None else None,
+                              last_checked_at=checked_at, last_result=result)
+            sources.append(source)
+    first_run = not any(source["key_stored"] for source in sources)
+    step = ("Start with a source that needs no key. Use a provider's sign-up link when you want more sources."
+            if first_run else "Check a saved key or open the legal workspace.")
+    return _base_result("OK", "Source setup is available.", first_run=first_run, keyless_routes=routes,
+                        free_keys=steps, sources=sources, next_step=step, notice=core.LEGAL_INFORMATION_NOTICE)
+
+
+def _source_screen_vault(db_path, configured):
+    retired = _retired_source_vaults(db_path)
+    active = _recorded_vaults(db_path)
+    for vault in active:
+        try:
+            _recorded_vault_keys(vault)
+        except ValueError:
+            return vault, "UNAVAILABLE"
+    if configured is None and active:
+        return sorted(active)[0], "ACTIVE"
+    base = _unavailable_vault_path(configured) if configured is not None else _default_source_vault(db_path)
+    vault = _vault_path(base) if base not in retired else base
+    if vault not in retired:
+        return vault, "NEW_FOLDER" if retired and vault not in active else "ACTIVE"
+    # Use the first replacement that has not itself been retired. Its selection survives a restart.
+    for number in range(2, len(retired) + 3):
+        candidate = base.with_name(f"{base.name}-{number}")
+        if candidate not in retired:
+            candidate = _vault_path(candidate)
+            if candidate not in retired:
+                return candidate, "ACTIVE" if candidate in active else "NEW_FOLDER"
+    raise ValueError("A replacement vault folder could not be selected.")
+
+
+def _source_screen_state(db_path, vault, vault_state):
+    mask = _redactor(_scan_key_values(None) | _readable_vault_keys(vault))
+    location = {"state": vault_state, "folder": mask(str(vault))}
+    if vault_state == "UNAVAILABLE":
+        return _base_result("VAULT_UNAVAILABLE", "The saved vault could not be read.", first_run=True,
+                            vault={**location, "retirement_warning": _VAULT_RETIREMENT_WARNING})
+    result = first_run_state(db_path, vault, datetime.now(timezone.utc).date().isoformat())
+    return {**result, "vault": location}
+
+
+def _source_screen_action(config, method, resource, query, body):
+    """Handle source setup after the existing local server has validated the request."""
+    if query or (resource == "sources" and method == "POST"):
+        return 400, _base_result("REFUSED", "Use the source setup form to make this request.")
+    db_path = config["db_path"]
+    try:
+        vault, vault_state = _source_screen_vault(db_path, config.get("vault_dir"))
+        if method == "GET":
+            return 200, _source_screen_state(db_path, vault, vault_state)
+        action = body.get("action")
+        if action == "retire":
+            if set(body) != {"action", "confirmed"} or body["confirmed"] is not True or vault_state != "UNAVAILABLE":
+                return 400, _base_result("REFUSED", "Review the vault retirement warning and confirm the retirement.")
+            retired = forget_source_vault(db_path, vault, True)
+            next_vault, next_state = _source_screen_vault(db_path, config.get("vault_dir"))
+            return 200, {**retired, "setup": _source_screen_state(db_path, next_vault, next_state)}
+
+        if vault_state == "UNAVAILABLE":
+            return 409, _base_result("REFUSED", "Restore the saved vault or confirm its retirement.")
+        fields = {"action", "source_id", "key_text"} if action == "store" else {"action", "source_id"}
+        if action not in ("store", "check") or set(body) != fields or not _valid_source_id(body.get("source_id")):
+            return 400, _base_result("REFUSED", "Choose a registered source and a valid key action.")
+        _seed_new_source_registry(db_path)
+        source_id = body["source_id"]
+        entry = next((item for item in _registry_entries(db_path) if item["source_id"] == source_id), None)
+        if entry is None or not entry["needs_key"]:
+            return 400, _base_result("REFUSED", "Choose a source that uses a key.")
+        if action == "store":
+            return 200, store_source_key(vault, source_id, body["key_text"], db_path=db_path)
+        url = entry["base_url"]
+        if urlsplit(url).hostname == "127.0.0.1":
+            url = "http" + url[5:]
+        if source_id == "canlii":
+            return 200, check_canlii_key(db_path, vault, url, time.time, time.sleep)
+        return 200, check_source_key(db_path, vault, source_id, url, time.time, time.sleep)
+    except (TypeError, ValueError, RuntimeError, OSError, sqlite3.Error):
+        return 400, _base_result("REFUSED", "Source setup could not use this registry, vault or key. Check the local setup.")
