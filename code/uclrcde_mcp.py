@@ -564,3 +564,100 @@ def handle_uclrcde_mcp_request(db_path, request_dict: dict, headers_dict: dict, 
     if isinstance(path, str) and path.startswith("/api/"):
         return _handle_api(http_method, path, request_dict, context, moment)
     return _http(404, {"status": "REJECTED", "reason": "unknown path; use /mcp or /api/<tool>"})
+
+
+# OP-1-05: offer a separate, read-only view of the local case memory.
+from contextlib import closing
+from pathlib import Path
+
+from uclrcde_core import LEGAL_INFORMATION_NOTICE, _require_matter
+
+
+def _op1_memory_snapshot(conn: sqlite3.Connection, case_id: str) -> list[dict]:
+    """Read the OP-1 evidence view and verify each fact against its locked original."""
+    if not conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'view' AND name = 'op1_memory_evidence'").fetchone():
+        return []
+    rows = conn.execute(
+        "SELECT doc_id, source_type, raw_text, sha256, fact_id, quote, added_at, replaces_fact_id "
+        "FROM op1_memory_evidence WHERE case_id = ? ORDER BY event_date = '', event_date, fact_id",
+        (case_id,),
+    ).fetchall()
+    superseded = {row[-1] for row in rows}
+    items = []
+    for doc_id, source_type, raw_text, digest, fact_id, quote, added_at, replaces in rows:
+        if source_type != "OP1_PERSON_MESSAGE":
+            raise ValueError("Case memory requires a locked, sorted message from the person.")
+        verified_quote = None
+        if quote.strip() and _sha256_text(raw_text) == digest:
+            search = verify_quote_in_passage(quote, raw_text)
+            if search["verified"]:
+                verified_quote = search["original_text"]
+        status = "SUPPORTED" if verified_quote is not None else "UNSUPPORTED"
+        if fact_id in superseded:
+            status = "SUPERSEDED"
+        text = verified_quote if verified_quote is not None else quote
+        items.append({"fact_id": fact_id, "fact": text, "doc_id": doc_id, "quote": text,
+                      "added_at": added_at, "status": status, "replaces_fact_id": replaces})
+    return items
+
+
+_CASE_MEMORY_TOOL = {
+    "name": "case_memory",
+    "description": "Read the verified memory and history of a case on this device.",
+    "inputSchema": _string_arguments("case_id"),
+    "annotations": {"readOnlyHint": True},
+}
+_TOOL_ARGUMENTS = {**_TOOL_ARGUMENTS, "case_memory": ("case_id",)}
+_PUBLIC_RUN_TOOL = _run_tool
+_PUBLIC_HANDLE_MCP = _handle_mcp
+_PUBLIC_HANDLE_API = _handle_api
+
+
+def _case_memory_answer(arguments: Any, context: dict) -> dict:
+    notice = LEGAL_INFORMATION_NOTICE
+    if not context.get("case_memory_local"):
+        return _rejected("Private case memory can only be read on 127.0.0.1.", notice=notice)
+    if not isinstance(arguments, dict) or set(arguments) != {"case_id"} or not _nonempty(arguments["case_id"]):
+        return _rejected("Case memory takes only a case_id to read.", notice=notice)
+    try:
+        database = Path(context["db_path"]).resolve(strict=True)
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
+            case_id = _require_matter(conn, arguments["case_id"])["matter_id"]
+            items = _op1_memory_snapshot(conn, case_id)
+    except (TypeError, ValueError, OSError, sqlite3.Error):
+        return _rejected("This case's memory could not be checked.", notice=notice)
+    return {"status": "OK", "case_id": case_id, "items": items, "notice": notice}
+
+
+def _run_tool(name: str, arguments: Any, context: dict, now: datetime) -> dict:
+    if name != "case_memory":
+        return _PUBLIC_RUN_TOOL(name, arguments, context, now)
+    # The existing receipt can travel with the answer without writing a case-file log.
+    result = _case_memory_answer(arguments, context)
+    inputs = {"case_id": result["case_id"]} if result["status"] == "OK" else {}
+    digest = _sha256_text(_canonical_json(result["items"])) if result["status"] == "OK" else None
+    receipt = _receipt(name, inputs, result, context["code_version"], digest, now)
+    return {**result, "receipt": receipt}
+
+
+def _handle_mcp(http_method: str, request_dict: dict, headers: dict, context: dict, now: datetime) -> dict:
+    local = request_dict.get("client_ip") == "127.0.0.1"
+    reply = _PUBLIC_HANDLE_MCP(http_method, request_dict, headers, {**context, "case_memory_local": local}, now)
+    if isinstance(reply["body"], dict):
+        result = reply["body"].get("result", {})
+        if local and "tools" in result:
+            result["tools"].append(_CASE_MEMORY_TOOL)
+            result["cacheScope"] = "private"
+            reply["headers"]["Cache-Control"] = "no-store"
+        if result.get("structuredContent", {}).get("receipt", {}).get("tool") == "case_memory":
+            reply["headers"]["Cache-Control"] = "no-store"
+    return reply
+
+
+def _handle_api(http_method: str, path: str, request_dict: dict, context: dict, now: datetime) -> dict:
+    local = request_dict.get("client_ip") == "127.0.0.1"
+    reply = _PUBLIC_HANDLE_API(http_method, path, request_dict, {**context, "case_memory_local": local}, now)
+    if path == "/api/case_memory":
+        reply["headers"]["Cache-Control"] = "no-store"
+        reply["body"].setdefault("notice", LEGAL_INFORMATION_NOTICE)
+    return reply
