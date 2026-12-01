@@ -1,0 +1,25 @@
+[
+  {
+    "source_id": "justice-laws",
+    "name": "Justice Laws",
+    "owner": "Department of Justice Canada",
+    "access": "data_feed",
+    "base_url": "https://raw.githubusercontent.com/justicecanada/laws-lois-xml/main",
+    "needs_key": false,
+    "key_signup_url": null,
+    "cost_text": "Public XML. The existing adapter uses it without a key.",
+    "limit_per_day": null,
+    "limit_per_second": null,
+    "allowed_uses": [
+      "look_up",
+      "store_copy"
+    ],
+    "bulk_allowed": false,
+    "required_notice": "Contains information licensed under the Open Government Licence – Canada.",
+    "terms_url": "https://github.com/justicecanada/laws-lois-xml/blob/main/LICENSE.md",
+    "terms_read_on": "2026-11-29",
+    "verified": true,
+    "checked_by": "Claude",
+    "notes": "The existing fetch_and_lock_federal_act adapter takes one consolidated federal Act from Justice Canada's XML. Coverage by the licence remains unverified."
+  }
+]
