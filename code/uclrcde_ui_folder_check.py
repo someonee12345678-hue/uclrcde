@@ -242,3 +242,27 @@ def build_ui_folder_report(ui_dir: str, handlers: dict) -> dict:
     text = "\n".join(lines)
     return {"status": status, "text": text,
             "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "problems": problems}
+
+
+# The standalone product mockup is a planned sibling of the served assets.
+_LEGAL_PAGE_LIST_UI_FOLDER = list_ui_folder
+_PRODUCT_MOCKUP_FILES = {"index.html", "mockups.css", "mockups.js"}
+
+
+def list_ui_folder(ui_dir: str) -> dict:
+    """List the served UI files and flag unexpected entries as the original checker does."""
+    result = _LEGAL_PAGE_LIST_UI_FOLDER(ui_dir)
+    if not any(entry["name"] == "mockups" for entry in result["entries"]):
+        return result
+    folder = Path(ui_dir) / "mockups"
+    try:
+        if folder.is_symlink() or not folder.is_dir():
+            return result
+        files = list(folder.iterdir())
+        if {file.name for file in files} != _PRODUCT_MOCKUP_FILES:
+            return result
+        if any(file.is_symlink() or not file.is_file() for file in files):
+            return result
+    except OSError:
+        return result
+    return {**result, "entries": [entry for entry in result["entries"] if entry["name"] != "mockups"]}

@@ -36,3 +36,17 @@ Everything it produces is procedural legal information, not legal advice.
 | `.github/workflows/` | The two GitHub checks. |
 | `AGENTS.md` | The rules every builder AI must follow here. |
 | `.gitignore` | Keeps database files out of GitHub. |
+
+## Start on your phone
+
+1. Open Termux and run these commands. GitHub access to this repository is needed for the clone.
+
+   ```sh
+   pkg install python git
+   git clone https://github.com/someonee12345678-hue/uclrcde.git
+   cd uclrcde
+   python3 code/uclrcde_start.py
+   ```
+
+2. Open the address printed in Termux in Chrome. Leave Termux running while you use the page.
+3. In Chrome, open the menu and tap **Add to Home screen**. Use made-up details in practice mode.
