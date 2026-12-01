@@ -62,3 +62,41 @@ Why: before the finished product, decide how every feature fits on a small scree
 5. Run `python3 tools/run_all_tests.py`. Then open a draft pull request with screenshots of each tab at 360 px. Don't mark any pull request ready, merge it or close it (AGENTS.md: the Owner merges).
 
 Not checked: whether Termux's Python version runs every module (the first real start is the check). This draft covers UCLRCDE. The APCCS phone screen (Mission Control) gets its own draft after the Owner reacts to this one.
+
+## Owner's decisions, 2026-12-01 13:31 (this section wins where it differs from draft 1 above)
+1. **Collecting is kept apart from preparing.** People dump questions, side thoughts, last-minute clarifications and corrections in one place: Collect, the old "Burner". Prepare is a separate area that turns what was collected into one clean, confirmed case. Only then does one clean packet go to the chatbot, so attention isn't diluted and the last question doesn't outweigh the rest. Nothing is sent to an AI from Collect.
+2. **The engine is not a deadline manager.** People are responsible for their own dates; we can make dates easy to see, but that isn't what we're built for. So there is no "next deadline" home card. Deadline tools stay under Tools, with the line "You are responsible for your own dates", the rule's own words, and NOT CHECKED until a lawyer signs.
+3. **The notice is one short line**, "Information, not legal advice", with a tap to read the full notice.
+4. **Technical boxes** (Matter id, Procedure map id, chatbot instructions): the Owner will decide after seeing them. The mockup shows an "Advanced" switch with both states so he can compare.
+
+## Screen map, draft 2 (replaces draft 1's tabs; 5 bottom tabs, in the order a person works)
+1. **Collect** (opens first)
+   - One big box: "Tell us anything: questions, facts, worries, corrections", with dictation.
+   - Each message gets a chip: new fact / correction / question / more coming (OP-1-01). One tap changes it.
+   - Side thoughts stay here and never reach the AI on their own.
+   - A progress line, for example "12 items collected, 3 need sorting", with a button "Move to Prepare".
+2. **Prepare** (the clean case)
+   - Facts in time order, each with its source.
+   - Documents (locked originals).
+   - Case summary (OP-1-02); open questions and missing information.
+   - An "Other possible versions" card where facts are unclear (HV96).
+   - Memory items with their status.
+   - The person confirms each part. The button "Ready to ask" stays off until nothing is unsorted.
+3. **Ask**
+   - Shows exactly what will be sent: rules first, the clean case, the question last (OP-1-03), plus the packet receipt of what was left out (HV90).
+   - Answers come as cards with word badges and source chips (tap a chip for the exact quote).
+   - A "Check it yourself" link for each citation (HV75).
+   - A follow-up goes back to Collect, so the clean case stays clean.
+4. **Steps**: Topic Flows by BC family case type, form interviews, draft checker and filing checklist, hearing preparation, court AI rules, free court records.
+5. **Tools**
+   - Law lookup (BC and federal, by date).
+   - Child support math (information only).
+   - Court-day counter and deadline rules, both carrying "You are responsible for your own dates".
+   - Citation checker.
+   - Sources and free keys.
+   - Settings (text size, language, reading level).
+   - The Advanced switch.
+
+## Changes to the builder task
+- Item 1 builds the draft-2 map, with Collect as the first screen. It shows the notice as one line with a tap, and shows the Advanced switch in both states.
+- Measures: the 6 main jobs become dump a thought, sort an item, confirm the clean case, send a clean question, open a source quote, look up a law. Each should take 3 taps or fewer.
