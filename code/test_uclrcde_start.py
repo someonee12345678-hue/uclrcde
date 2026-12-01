@@ -110,8 +110,9 @@ class UclrcdeProductDesignTests(unittest.TestCase):
                 self.assertNotRegex((MOCKUPS / name).read_text(encoding="utf-8"), r"(?i)https?://")
         page = _PageLinks()
         page.feed((MOCKUPS / "index.html").read_text(encoding="utf-8"))
-        self.assertCountEqual(page.assets, ["data:,", "mockups.css", "mockups.js", "#today", "#ask", "#my-case", "#steps", "#tools"])
-        self.assertEqual(page.tabs, [(name, f"#{name}") for name in ("today", "ask", "my-case", "steps", "tools")])
+        self.assertCountEqual(page.assets, ["data:,", "mockups.css", "mockups.js", "#collect/notice",
+                                           "#collect", "#prepare", "#ask", "#steps", "#tools"])
+        self.assertEqual(page.tabs, [(name, f"#{name}") for name in ("collect", "prepare", "ask", "steps", "tools")])
 
     def test_mockup_03_buttons_and_links_have_48_pixel_minimum_height(self):
         styles = (MOCKUPS / "mockups.css").read_text(encoding="utf-8")

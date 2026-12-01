@@ -3,13 +3,13 @@
 const documents = {
   notice: {
     title: "Practice notice", id: "PRACTICE-NOTICE", date: "15 June 2099",
-    text: "Keep a copy of the practice response by 18 June 2099.",
-    sha256: "2c75ef1a414b9cf1be72f6b680c78921b53c4e49528e262add4442791b371ef3",
+    text: "The practice visit was set for 18 June 2099.",
+    sha256: "74765e3c12a8689f9227cb5320cc2e4a6e052a1cd06c3117e561042a013b909a",
   },
   copy: {
     title: "Practice copy", id: "PRACTICE-COPY", date: "16 June 2099",
-    text: "Keep a copy of the practice response by 19 June 2099.",
-    sha256: "8b2c4b3c91bc4685935964087f5faa598ad2c980c6db68ea36b20022e35829ea",
+    text: "The practice visit was set for 19 June 2099.",
+    sha256: "e97edc6c2fc32813774e1b22a5d85f9847f4d560cedabb46c2c4c9139b4a2d5c",
   },
   form: {
     title: "Practice form sheet", id: "PRACTICE-FORM", date: "15 June 2099",
@@ -31,14 +31,30 @@ const badgeInfo = {
 
 const messageKinds = {fact: "New fact", correction: "Correction", question: "Question", more: "More coming"};
 const initialMessages = [
-  {id: "sample-fact", kind: "fact", text: "I put the practice notice in my folder.", happened: "2099-06-14", recorded: "2099-06-15"},
-  {id: "sample-correction", kind: "correction", text: "The copy and the notice show different dates.", happened: "2099-06-16", recorded: "2099-06-16"},
-  {id: "sample-question", kind: "question", text: "Where is the practice date written?"},
-  {id: "sample-more", kind: "more", text: "More coming. I'll send the practice copy."},
+  {id: "sample-fact", kind: "fact", text: documents.notice.text, source: "notice", happened: "2099-06-18", recorded: "2099-06-15"},
+  {id: "sample-correction", kind: "correction", text: documents.copy.text, source: "copy", happened: "2099-06-19", recorded: "2099-06-16"},
+  {id: "sample-question", kind: "question", text: "Which date is in the practice notice?"},
+  {id: "sample-more", kind: "more", text: "More coming. I’ll send the practice copy."},
+  {id: "sample-side", kind: "fact", kept: true, text: "Side thought: I should find a bigger folder."},
+  {id: "sample-unsorted", kind: null, text: "Actually, which copy did I put in the folder?"},
+];
+const fullNotice = "Notice: this is procedural legal information, not legal advice. Check every step and deadline against the court's own rules, and speak to a lawyer, duty counsel or legal aid where you can.";
+const datesNotice = "You are responsible for your own dates";
+const sampleDateRule = "Count weekdays after the start date. Leave out Saturday and Sunday.";
+const practiceInstructions = "Use the saved practice copies. Quote their exact words. Mark any gaps as not checked.";
+const memoryExamples = [
+  {title: "Visit date", text: documents.notice.text, status: "supported", source: "notice"},
+  {title: "Spare copy", text: "A note mentions a third copy.", status: "unsupported"},
+  {title: "Old date note", text: "The practice case first used 19 June 2099.", status: "superseded"},
 ];
 
 let state = {
   messages: initialMessages,
+  questionId: "sample-question",
+  confirmed: {record: false, summary: false},
+  approved: null,
+  sent: null,
+  advanced: false,
   checks: {},
   formLabel: "",
   settings: {size: "18", language: "English", reading: "Plain language"},
@@ -49,6 +65,7 @@ let nextMessageId = 0;
 let removeMessage = null;
 const screen = document.querySelector("#screen");
 const dock = document.querySelector("#action-dock");
+const noticeLink = document.querySelector("#notice-link");
 const tabs = [...document.querySelectorAll("[data-tab]")];
 
 function node(tag, attributes = {}, ...children) {
@@ -97,8 +114,8 @@ function whatThisMeans(term, definition) {
   return node("details", {}, node("summary", {}, `${term}: What this means`), text(definition));
 }
 
-function view(title, content, primary = []) {
-  return {title, content, primary};
+function view(title, content, primary = [], secondary = []) {
+  return {title, content, primary, secondary};
 }
 
 function save(mutate, message) {
@@ -123,61 +140,82 @@ function sourceActions(tab, key) {
   return actions(link(`${tab}/source-${key}`, "Source quote"), link(`${tab}/check-${key}`, "Check it yourself"));
 }
 
-function deadlineCard(tab, full = false) {
-  const document = documents.notice;
-  return node("article", {class: "card feature"},
-    text(full ? "Practice response due" : "What’s next"),
-    node("h2", {class: "feature-date"}, "18 June 2099"),
-    quote(document),
-    text("Next step: save a copy."),
-    actions(badge(tab, "unchecked"), full ? link(`${tab}/source-notice`, "Source quote")
-      : link(`${tab}/deadline`, "Details", null, {"aria-label": "Deadline details"})),
-  );
+function unsortedCount() {
+  return state.messages.filter(message => !message.kind).length;
 }
 
-function today() {
-  return view("Today", [
-    deadlineCard("today"),
-    jump("today/understood", "Here’s what I understood"),
-    jump("today/summary", "Case summary"),
-  ], [link("ask", "Ask a question", "primary"), link("today/add-fact", "Add a fact")]);
+function changeCollection(mutate, message) {
+  save(() => {
+    mutate();
+    state.confirmed = {record: false, summary: false};
+    state.approved = null;
+  }, message);
 }
 
-function ask() {
-  const input = node("textarea", {id: "question", name: "question", rows: "2", required: true,
-    maxlength: "400", placeholder: "Where is the practice date written?"});
+function collect() {
+  const input = node("textarea", {id: "collected-item", rows: "3", required: true, maxlength: "400",
+    placeholder: "Tell us anything: questions, facts, worries, corrections"});
   const hint = node("p", {id: "dictation-hint", class: "muted", role: "status"});
   const dictate = button("Dictate", () => {
     hint.textContent = "Use the microphone on your phone keyboard.";
     input.focus();
   }, null, {"aria-describedby": "dictation-hint"});
   const form = formFor(() => {
-    if (!input.value.trim()) {
-      hint.textContent = "Enter a question first.";
+    const value = input.value.trim();
+    if (!value) {
+      hint.textContent = "Enter a made-up note first.";
       input.focus();
       return;
     }
-    saveMessage(input.value.trim(), "question", "", "Question saved. Here is the stored practice answer.");
-    document.querySelector("#practice-answer").scrollIntoView({block: "start"});
-  }, node("div", {class: "question-heading"}, node("label", {for: input.id}, "Your question"), dictate), input, hint);
-  const answer = card("Practice answer", text("The notice gives the date as 18 June 2099."),
-    badge("ask", "coverage"), sourceActions("ask", "notice"));
-  answer.id = "practice-answer";
-  return view("Ask", [
-    form, answer,
-    card("Other possible versions", text("The copy says 19 June 2099."), badge("ask", "wrong"),
-      jump("ask/versions", "Compare the two copies"), sourceActions("ask", "copy")),
-    card("Practice form quote", badge("ask", "stale"), badge("ask", "missing"), sourceActions("ask", "form")),
-    card("Message types", ...state.messages.map(message => node("div", {class: "stack"},
-      text(message.text), typeChoices(message)))),
-  ], [submit("Ask a question"), link("ask/add-fact", "Add a fact")]);
+    const entry = {
+      id: `entry-${++nextMessageId}`, text: value, kind: messageType(value),
+      kept: /^(?:side thought|worry|reminder to myself)\s*:/i.test(value),
+      recorded: new Date().toISOString().slice(0, 10),
+    };
+    changeCollection(() => { state.messages.push(entry); }, "Item collected.");
+  }, node("div", {class: "question-heading"}, node("label", {for: input.id}, "Your note"), dictate), input, hint);
+  const sorting = unsortedCount();
+  const ordered = [...state.messages].reverse().sort((left, right) => Number(Boolean(left.kind)) - Number(Boolean(right.kind)));
+  return view("Collect", [
+    form,
+    node("p", {class: "progress", role: "status"}, `${state.messages.length} items collected, ${sorting} ${sorting === 1 ? "needs" : "need"} sorting`),
+    ...ordered.map(messageCard),
+  ], [submit("Collect item"), link("prepare", "Move to Prepare")]);
+}
+
+function messageType(value) {
+  const words = value.replaceAll("’", "'");
+  const matches = [
+    ["correction", /\b(?:actually|correction|i meant|that's wrong)\b|\bnot\s+.+?\s+but\s+\S/i],
+    ["question", /\?\s*$|^(?:who|whom|what|when|where|why|how|which|whose|am|is|are|was|were|can|could|should|would|will|do|does|did|have|has|may)\b/i],
+    ["more", /\b(?:more coming|wait|i'll send|part 1 of)\b/i],
+  ].filter(([, rule]) => rule.test(words));
+  if (matches.length > 1) return null;
+  return matches.length === 1 ? matches[0][0] : "fact";
+}
+
+function messageCard(message) {
+  const title = message.kind ? messageKinds[message.kind] : "Needs sorting";
+  const keep = message.kind === "more" ? text("Stays in Collect.", "muted")
+    : button(message.kept ? "Include in Prepare" : "Keep in Collect", () => {
+      changeCollection(() => { message.kept = !message.kept; }, message.kept ? "Item can be reviewed in Prepare." : "Item stays in Collect.");
+    }, null, {"aria-pressed": String(Boolean(message.kept))});
+  const removal = removeMessage === message.id
+    ? node("div", {class: "stack"}, text("Remove this item?"),
+      actions(button("Keep item", () => { removeMessage = null; render({keepScroll: true}); }),
+        button("Confirm removal", () => {
+          removeMessage = null;
+          changeCollection(() => { state.messages = state.messages.filter(entry => entry.id !== message.id); }, "Item removed.");
+        })))
+    : button("Remove item", () => { removeMessage = message.id; render({keepScroll: true}); });
+  return card(title, text(message.text), typeChoices(message), actions(keep, removal));
 }
 
 function typeChoices(message) {
   return node("div", {class: "two-up", role: "group", "aria-label": "Choose a message type"},
     Object.entries(messageKinds).map(([kind, label]) => button(label, () => {
       if (message.kind !== kind) {
-        save(() => { message.kind = kind; }, `Message marked ${label.toLowerCase()}.`);
+        changeCollection(() => { message.kind = kind; }, `Message marked ${label.toLowerCase()}.`);
       }
     }, message.kind === kind ? "selected" : null, {id: `${message.id}-${kind}`, "aria-pressed": String(message.kind === kind)})));
 }
@@ -199,80 +237,155 @@ function submit(label) {
   return node("button", {type: "submit", form: "screen-form", class: "primary"}, label);
 }
 
-function saveMessage(value, kind, happened, message) {
-  const recorded = new Date().toISOString().slice(0, 10);
-  const entry = {id: `entry-${++nextMessageId}`, text: value, kind, happened, recorded};
-  save(() => { state.messages.push(entry); }, message);
-}
-
-function addFact() {
-  const note = node("textarea", {id: "fact-note", required: true, maxlength: "400"});
-  const date = node("input", {id: "fact-date", type: "date"});
-  const feedback = node("p", {class: "error", role: "status"});
-  return view("Add a fact", [formFor(() => {
-    if (!note.value.trim()) {
-      feedback.textContent = "Enter a made-up fact.";
-      note.focus();
-      return;
-    }
-    saveMessage(note.value.trim(), "fact", date.value, "Fact saved to your timeline.");
-  }, field("What happened?", note), field("When? (optional)", date), feedback)],
-  [submit("Save fact"), link("my-case/timeline", "Timeline")]);
-}
-
 function dateLabel(value) {
   if (!value) return "Not recorded";
   return new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "long", year: "numeric", timeZone: "UTC"})
     .format(new Date(`${value}T12:00:00Z`));
 }
 
-function caseFacts() {
-  return state.messages.filter(message => message.kind === "fact" || message.kind === "correction");
-}
-
 function factsInOrder() {
-  return caseFacts().sort((left, right) => (left.happened || "9999").localeCompare(right.happened || "9999"));
+  return state.messages.filter(message => !message.kept && ["fact", "correction"].includes(message.kind))
+    .sort((left, right) => (left.happened || "9999").localeCompare(right.happened || "9999"));
 }
 
-function myCase() {
-  const newest = caseFacts().at(-1);
-  return view("My case", [
-    card("Practice parenting case", newest ? text(newest.text) : text("Your timeline is empty."),
-      newest ? text(`Happened ${dateLabel(newest.happened)} · Recorded ${dateLabel(newest.recorded)}`, "muted") : null,
-      jump("my-case/timeline", "Timeline")),
-    jump("my-case/documents", "Documents"),
-    jump("my-case/memory", "Memory"),
-    jump("my-case/deadline", "Deadlines"),
-  ], [link("my-case/add-fact", "Add a fact", "primary")]);
+function openQuestions() {
+  return state.messages.filter(message => !message.kept && message.kind === "question");
+}
+
+function chosenQuestion() {
+  const questions = openQuestions();
+  return questions.find(message => message.id === state.questionId) || questions[0];
+}
+
+function questionPicker() {
+  const questions = openQuestions();
+  if (questions.length === 0) return text("Add a question in Collect.");
+  if (questions.length === 1) return text(questions[0].text);
+  const control = node("select", {id: "packet-question"},
+    questions.map(message => node("option", {value: message.id}, message.text)));
+  control.value = chosenQuestion().id;
+  control.addEventListener("change", () => {
+    save(() => {
+      state.questionId = control.value;
+      state.confirmed.summary = false;
+      state.approved = null;
+    }, "Question selected.");
+  });
+  return field("Question to send", control);
+}
+
+function readyToAsk() {
+  return unsortedCount() === 0 && Boolean(chosenQuestion()) && state.confirmed.record && state.confirmed.summary;
+}
+
+function confirmPart(key, title) {
+  const confirmed = state.confirmed[key];
+  return button(confirmed ? `${title} confirmed` : `Confirm ${title.toLowerCase()}`, () => {
+    save(() => {
+      state.confirmed[key] = !confirmed;
+      state.approved = null;
+    }, confirmed ? "Confirmation removed." : `${title} confirmed.`);
+  }, confirmed ? "selected" : null, {id: `confirm-${key}`, "aria-pressed": String(confirmed)});
+}
+
+function prepare() {
+  const pending = unsortedCount();
+  return view("Prepare", [
+    pending ? text(`${pending} ${pending === 1 ? "item needs" : "items need"} sorting in Collect.`, "progress") : null,
+    card("Case record", jump("prepare/timeline", "Facts in time order"),
+      node("div", {class: "two-up"}, link("prepare/documents", "Documents"), link("prepare/memory", "Memory"))),
+    card("Summary and question", questionPicker(), jump("prepare/summary", "Case summary"),
+      jump("prepare/versions", "Other possible versions")),
+  ], [button("Ready to ask", () => {
+    if (!readyToAsk()) return;
+    save(() => { state.approved = buildPracticePacket(); }, "Clean packet ready.");
+    window.location.hash = "ask";
+  }, "primary", {disabled: !readyToAsk()})], [confirmPart("record", "Record"), confirmPart("summary", "Summary")]);
+}
+
+function buildPracticePacket() {
+  const question = chosenQuestion();
+  const facts = factsInOrder();
+  const included = new Set([question.id, ...facts.map(message => message.id)]);
+  return {
+    payload: {
+      rules: practiceInstructions,
+      cleanCase: [
+        "Practice parenting case. Court file number not recorded.",
+        "Applicant and respondent.",
+        ...facts.map(message => `${message.text} [${message.source ? documents[message.source].title : "Collected note"}]`),
+        "Locked copies: Practice notice, Practice copy, Practice form sheet.",
+        ...memoryExamples.filter(item => item.status === "supported").map(item => `Supported memory: ${item.text}`),
+      ],
+      question: question.text,
+    },
+    receipt: [
+      ...state.messages.filter(message => !included.has(message.id)).map(message => ({
+        text: message.text,
+        reason: message.kept ? "Kept in Collect" : message.kind === "more" ? "More coming" : "Unselected question",
+      })),
+      ...memoryExamples.filter(item => item.status !== "supported").map(item => ({
+        text: item.text, reason: `${badgeInfo[item.status][0]} memory`,
+      })),
+    ],
+  };
+}
+
+function packetPreview(payload) {
+  return node("section", {id: "packet-preview", class: "stack", "aria-label": "Packet preview"},
+    card("Rules", text(payload.rules)),
+    card("Clean case", ...payload.cleanCase.map(line => text(line))),
+    card("Question", text(payload.question)));
+}
+
+function packetReceipt(receipt) {
+  return node("details", {class: "card"}, node("summary", {}, `Packet receipt · ${receipt.length} left out`),
+    receipt.length ? receipt.map(item => text(`${item.reason}: ${item.text}`)) : text("No collected items were left out."));
+}
+
+function ask() {
+  const packet = state.approved || state.sent;
+  if (!packet) {
+    return view("Ask", [card("Clean packet", text("Confirm your case in Prepare to see what will be sent."))],
+      [link("prepare", "Go to Prepare", "primary")]);
+  }
+  const preview = packetPreview(packet.payload);
+  const receipt = packetReceipt(packet.receipt);
+  if (state.approved) {
+    return view("Ask", [preview, receipt], [button("Send clean question", () => {
+      if (state.approved !== packet) return;
+      save(() => { state.sent = packet; state.approved = null; }, "Practice answer ready.");
+    }, "primary")]);
+  }
+  return view("Ask", [
+    card("Practice answer", text("The saved notice gives the practice visit as 18 June 2099."),
+      badge("ask", "coverage"), sourceActions("ask", "notice")),
+    card("Different date in the copy", text("The copy says 19 June 2099."), badge("ask", "wrong"), sourceActions("ask", "copy")),
+    card("Practice form quote", badge("ask", "stale"), badge("ask", "missing"), sourceActions("ask", "form")),
+    node("details", {class: "card"}, node("summary", {}, "Sent practice packet"), preview), receipt,
+  ], [link("collect", "Collect a follow-up", "primary")]);
 }
 
 function timeline() {
   const entries = factsInOrder();
-  return view("Timeline", entries.length ? entries.map(message => card(messageKinds[message.kind],
+  return view("Facts in time order", entries.length ? entries.map(message => card(messageKinds[message.kind],
     text(message.text), text(`Happened: ${dateLabel(message.happened)}`), text(`Recorded: ${dateLabel(message.recorded)}`),
-    removeMessage === message.id ? node("div", {class: "stack"}, text("Remove this fact?"),
-      actions(button("Keep fact", () => { removeMessage = null; render({keepScroll: true}); }),
-        button("Confirm removal", () => {
-          removeMessage = null;
-          save(() => { state.messages = state.messages.filter(entry => entry.id !== message.id); }, "Fact removed.");
-        }))) : button("Remove fact", () => { removeMessage = message.id; render({keepScroll: true}); }),
-  )) : [text("No facts recorded.")], [link("my-case/add-fact", "Add a fact", "primary")]);
+    message.source ? link(`prepare/source-${message.source}`, "Source quote") : link(`prepare/note-${message.id}`, "Source note"),
+  )) : [text("No facts recorded.")]);
 }
 
 function documentList() {
-  return view("Documents", Object.entries(documents).map(([key, document]) => card(document.title,
-    text(`Locked ${document.date}.`), jump(`my-case/source-${key}`, "Evidence details"))));
+  return view("Locked documents", Object.entries(documents).map(([key, document]) => card(document.title,
+    text(`Locked ${document.date}.`), jump(`prepare/source-${key}`, "Evidence details"))));
 }
 
 function memory() {
-  return view("Memory", [
-    card("Response date", quote(documents.notice), badge("my-case", "supported"), link("my-case/source-notice", "Source quote")),
-    card("Spare copy", text("A note mentions a third copy."), badge("my-case", "unsupported")),
-    card("Old date note", text("The practice case first used 19 June 2099."), badge("my-case", "superseded")),
-  ]);
+  return view("Memory", memoryExamples.map(item => card(item.title, item.source ? quote(item) : text(item.text),
+    badge("prepare", item.status), item.source ? link(`prepare/source-${item.source}`, "Source quote") : null)));
 }
 
-function caseSummary(tab) {
+function caseSummary() {
+  const questions = openQuestions();
   return view("Case summary", [
     card("Court and file", text("Practice parenting case. File number not recorded."),
       whatThisMeans("File number", "A label the court uses to find your case.")),
@@ -280,10 +393,9 @@ function caseSummary(tab) {
       whatThisMeans("Applicant", "A person who asks the court to do something."),
       whatThisMeans("Respondent", "A person who replies to a request made to the court.")),
     card("Orders made", text("None recorded."), whatThisMeans("Order", "A written court decision or direction.")),
-    deadlineCard(tab, true),
     card("Documents filed", text("No filing recorded."), whatThisMeans("Filing", "Giving a document to the court to keep.")),
     card("Facts in time order", ...factsInOrder().map(message => text(message.text))),
-    card("Open questions", text("Which copy has the right date?")),
+    card("Open questions", ...(questions.length ? questions.map(message => text(message.text)) : [text("None recorded.")])),
     card("Missing information", text("The court file number is missing.")),
   ]);
 }
@@ -311,7 +423,7 @@ const stepRoutes = [
 ];
 const toolRoutes = [
   ["support", "Child support math"], ["days", "Court-day counter"],
-  ["citation", "Citation checker"], ["settings", "Settings"],
+  ["deadlines", "Deadline rules"], ["citation", "Citation checker"], ["settings", "Settings"],
 ];
 
 function steps() {
@@ -322,7 +434,15 @@ function steps() {
 }
 
 function tools() {
+  const toggle = button(["Advanced", node("span", {class: "switch-state", "aria-hidden": "true"}, state.advanced ? "On" : "Off")], () => {
+    save(() => { state.advanced = !state.advanced; }, state.advanced ? "Advanced off." : "Advanced on.");
+  }, "switch", {id: "advanced-switch", role: "switch", "aria-checked": String(state.advanced)});
   return view("Tools", [
+    toggle,
+    state.advanced ? node("div", {class: "stack", id: "advanced-fields"},
+      card("Matter id", text("MATTER-SYNTH-0001")),
+      card("Procedure map id", text("PRACTICE-PARENTING")),
+      card("Chatbot instructions", text(practiceInstructions))) : null,
     card("Check what’s on your phone", text("Open a saved source offline. A fresh copy needs internet."),
       jump("tools/sources", "Sources and free keys")),
     ...toolRoutes.map(([route, label]) => jump(`tools/${route}`, label)),
@@ -444,7 +564,7 @@ function courtDays() {
   const start = node("input", {id: "count-from", type: "date", min: "2099-01-01", max: "2099-12-31", required: true});
   const amount = node("input", {id: "days-to-count", type: "number", min: "1", max: "60", required: true});
   const result = node("output", {"aria-live": "polite"});
-  return view("Court-day counter", [text("Try weekdays in the 2099 practice calendar. Holidays are unchecked."),
+  return view("Court-day counter", [dateRuleCard(), text("Try weekdays in the 2099 practice calendar. Holidays are unchecked."),
     formFor(() => {
       const day = new Date(`${start.value}T12:00:00Z`);
       let remaining = amount.valueAsNumber;
@@ -458,6 +578,14 @@ function courtDays() {
     }, field("Start date", start), field("Weekdays to count", amount), result),
     whatThisMeans("Court day", "A day the court rules count for a step."),
   ], [submit("Count practice days")]);
+}
+
+function dateRuleCard() {
+  return card("Practice counting rule", text(datesNotice), quote({text: sampleDateRule}), badge("tools", "unchecked"));
+}
+
+function deadlineRules() {
+  return view("Deadline rules", [dateRuleCard()], [link("tools/days", "Court-day counter", "primary")]);
 }
 
 function citationChecker() {
@@ -495,35 +623,31 @@ function settings() {
   ], [submit("Apply preferences")]);
 }
 
-const tabViews = {today, ask, "my-case": myCase, steps, tools};
+const tabViews = {collect, prepare, ask, steps, tools};
 const detailViews = {
-  today: {
-    understood: () => view("Here’s what I understood", [card("Your practice case",
-      text("You have two copies with different dates."), badge("today", "unchecked"), sourceActions("today", "notice")),
-    jump("ask/versions", "Compare the two copies")]),
-    summary: () => caseSummary("today"),
-  },
-  ask: {versions: () => compareVersions("ask")},
-  "my-case": {timeline, documents: documentList, memory},
+  prepare: {timeline, documents: documentList, memory, summary: caseSummary, versions: () => compareVersions("prepare")},
   steps: {
     topics: topicFlows, form: formInterview, draft: draftChecker,
     filing: () => checklist("Filing checklist", "filing", ["Add a label to the practice form", "Keep a copy of the practice notice", "Check that your practice form is complete"]),
     hearing: () => checklist("Hearing preparation", "hearing", ["Put the practice papers in date order", "Write down a question to ask", "Find the made-up hearing date"]),
     "court-ai": courtAiRules, records: freeRecords,
   },
-  tools: {law: lawLookup, support: childSupportMath, days: courtDays, citation: citationChecker, sources: sourcesAndKeys, settings},
+  tools: {law: lawLookup, support: childSupportMath, days: courtDays, deadlines: deadlineRules,
+    citation: citationChecker, sources: sourcesAndKeys, settings},
 };
 
 function currentView() {
   const parts = window.location.hash.slice(1).split("/");
   const [tab, detail] = parts;
-  if (parts.length > 2 || !Object.hasOwn(tabViews, tab)) return {tab: "today", page: today()};
+  if (parts.length > 2 || !Object.hasOwn(tabViews, tab)) return {tab: "collect", page: collect()};
   if (!detail) return {tab, page: tabViews[tab]()};
   const knownViews = detailViews[tab];
-  if (Object.hasOwn(knownViews, detail)) return {tab, detail, page: knownViews[detail]()};
-  if (detail === "add-fact" && ["today", "ask", "my-case"].includes(tab)) return {tab, detail, page: addFact()};
-  if (detail === "deadline" && ["today", "my-case"].includes(tab)) {
-    return {tab, detail, page: view("Deadlines", [deadlineCard(tab, true)])};
+  if (knownViews && Object.hasOwn(knownViews, detail)) return {tab, detail, page: knownViews[detail]()};
+  if (detail === "notice") return {tab, detail, page: view("Legal information notice", [text(fullNotice)])};
+  if (tab === "prepare" && detail.startsWith("note-")) {
+    const fact = factsInOrder().find(message => message.id === detail.slice(5));
+    if (fact) return {tab, detail, page: view("Source note", [card("What you collected", quote(fact),
+      text(`Recorded: ${dateLabel(fact.recorded)}`))])};
   }
   const [action, key] = detail.split("-");
   if (action === "why" && Object.hasOwn(badgeInfo, key)) {
@@ -562,9 +686,11 @@ function render({focus = false, keepScroll = false} = {}) {
     controls.push(node("div", {class: "undo-row"}, node("p", {role: "status", class: "feedback"}, announcement),
       previousStates.length ? button("Undo", undo, null, {id: "undo"}) : null));
   }
+  if (page.secondary.length) controls.push(actions(...page.secondary));
   if (page.primary.length) controls.push(actions(...page.primary));
   dock.replaceChildren(...controls);
   dock.hidden = controls.length === 0;
+  noticeLink.href = `#${tab}/notice`;
   for (const entry of tabs) {
     if (entry.dataset.tab === tab) entry.setAttribute("aria-current", "page");
     else entry.removeAttribute("aria-current");
