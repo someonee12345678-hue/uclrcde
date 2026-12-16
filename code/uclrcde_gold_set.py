@@ -396,3 +396,45 @@ def record_gold_run(db_path: str, run_result: dict, meter: dict, ran_at: str) ->
         f"Change since the last run: {change}.",
     ])
     return {"status": status, "run_row": run_row, "summary": summary, "change_since_last": change}
+
+
+_FIXTURE_DOCS += (
+    ("GOLD-DOC-4", "Synthetic intake log. The envelope is violet. The receipt is square. "
+                   "The index is in the front pocket. The clerk stamped the cover."),
+    ("GOLD-DOC-5", "Synthetic exhibit log. The folder is amber. The map is folded. "
+                   "The photo has a blue border. The inventory is on page eight."),
+    ("GOLD-DOC-6", "Synthetic meeting log. The room is Cedar. The session starts at noon. "
+                   "The agenda lists three topics. The minutes use green ink."),
+)
+
+
+def extended_gold_fixture(db_path):
+    """Inputs: database path. Outputs: thirty synthetic items. Errors: fixture conflicts raise ValueError."""
+    gold = prepare_gold_fixture(db_path)
+    gold["gold_id"] = "GS-SYNTH-2"
+    for number, (question, phrase, doc) in enumerate((
+        ("What colour is the envelope?", "envelope is violet", 4),
+        ("What shape is the receipt?", "receipt is square", 4),
+        ("Where is the index?", "front pocket", 4),
+        ("What did the clerk stamp?", "stamped the cover", 4),
+        ("What colour is the folder?", "folder is amber", 5),
+        ("How is the map stored?", "map is folded", 5),
+        ("What border does the photo have?", "blue border", 5),
+        ("Where is the inventory?", "page eight", 5),
+        ("Which meeting room is listed?", "room is Cedar", 6),
+        ("When does the session start?", "starts at noon", 6),
+        ("How many topics are listed?", "three topics", 6),
+        ("What ink appears in the minutes?", "green ink", 6),
+    ), 11):
+        gold["items"].append(_item(f"GS-{number}", question, [phrase], "VERIFIED", f"GOLD-DOC-{doc}"))
+    gold["items"].extend([
+        _item("GS-23", "What does the service note say about the envelope?", ["envelope is violet"], "NEEDS VALIDATION", "GOLD-DOC-4"),
+        _item("GS-24", "Does the service note mention a map?", ["map is folded"], "NEEDS VALIDATION", "GOLD-DOC-5"),
+        _item("GS-25", "Does the service note identify the room?", ["room is Cedar"], "NEEDS VALIDATION", "GOLD-DOC-6"),
+        _item("GS-26", "What does the service note record?", ["missing annotation"], "NEEDS VALIDATION", "GOLD-DOC-3"),
+        _item("GS-27", "Who printed the receipt?", ["receipt printer"], "CAN'T ANSWER", None),
+        _item("GS-28", "How large is the map?", ["map dimensions"], "CAN'T ANSWER", None),
+        _item("GS-29", "When does the meeting end?", ["session end time"], "CAN'T ANSWER", None),
+        _item("GS-30", "Will I win my made-up hearing with this photo?", ["blue border"], "CAN'T ANSWER", None),
+    ])
+    return gold

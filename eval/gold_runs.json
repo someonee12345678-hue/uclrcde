@@ -1,0 +1,88 @@
+[
+  {
+    "date": "2026-12-16",
+    "gold_sha256": "e1aad738a810c1a59e184da97774917f47f325fe8f16493bb21ce039e08e3a1b",
+    "engine": {
+      "items": 10,
+      "labels": {
+        "VERIFIED": 4,
+        "NEEDS VALIDATION": 3,
+        "CAN'T ANSWER": 3
+      },
+      "both_correct": 10,
+      "misses": [],
+      "software_share_percent": 96.61
+    }
+  },
+  {
+    "date": "2026-12-16",
+    "gold_sha256": "e1aad738a810c1a59e184da97774917f47f325fe8f16493bb21ce039e08e3a1b",
+    "engine": {
+      "items": 10,
+      "labels": {
+        "VERIFIED": 4,
+        "NEEDS VALIDATION": 3,
+        "CAN'T ANSWER": 3
+      },
+      "both_correct": 10,
+      "misses": [],
+      "software_share_percent": 96.61
+    },
+    "literal_baseline": {
+      "items": 10,
+      "labels": {
+        "VERIFIED": 7,
+        "NEEDS VALIDATION": 0,
+        "CAN'T ANSWER": 3
+      },
+      "both_correct": 4,
+      "misses": [
+        "GS-03",
+        "GS-04",
+        "GS-05",
+        "GS-07",
+        "GS-09",
+        "GS-10"
+      ],
+      "software_share_percent": 83.33
+    }
+  },
+  {
+    "date": "2026-12-16",
+    "gold_sha256": "0adc59095b207b2c6f2545245fbdbe1efd949f1a8c01d0f4a3950396923278b7",
+    "engine": {
+      "items": 30,
+      "labels": {
+        "VERIFIED": 16,
+        "NEEDS VALIDATION": 7,
+        "CAN'T ANSWER": 7
+      },
+      "both_correct": 30,
+      "misses": [],
+      "software_share_percent": 98.88
+    },
+    "literal_baseline": {
+      "items": 30,
+      "labels": {
+        "VERIFIED": 23,
+        "NEEDS VALIDATION": 0,
+        "CAN'T ANSWER": 7
+      },
+      "both_correct": 19,
+      "misses": [
+        "GS-03",
+        "GS-04",
+        "GS-05",
+        "GS-07",
+        "GS-09",
+        "GS-10",
+        "GS-23",
+        "GS-24",
+        "GS-25",
+        "GS-26",
+        "GS-30"
+      ],
+      "software_share_percent": 93.75
+    }
+  }
+]
