@@ -133,7 +133,54 @@ class LedgerReader:
             ans.addressed_late = True     # the ledger carries the decoy explicitly
         return ans
 
-READERS = {"recency": RecencyBiasedReader, "ledger": LedgerReader}
+class ReorderOnlyReader:
+    """Factor 1 alone: canonical ordering, positional weighting UNCHANGED.
+
+    Sources are sorted by authority rank then in-force then date, but nothing
+    damps the U-curve. Isolates what re-ranking alone buys.
+
+    Inputs: seed; keyword args passed to RecencyBiasedReader.
+    Outputs: Answer.
+    Errors: none.
+    """
+    name = "factor1_reorder_only"
+
+    def __init__(self, seed=0, **kw):
+        self.inner = RecencyBiasedReader(seed=seed, **kw)
+
+    def read(self, item, ordered):
+        smap = item.source_map()
+        canonical = sorted(ordered,
+                           key=lambda s: (smap[s].authority_rank,
+                                          not smap[s].in_force,
+                                          smap[s].effective_date))
+        return self.inner.read(item, canonical)
+
+
+class ReemitOnlyReader:
+    """Factor 2 alone: whole record re-emitted at the tail, ARRIVAL ORDER KEPT.
+
+    The positional curve is damped because the tail now holds the complete
+    record rather than the newest increment, but no re-ranking is applied.
+    Isolates what re-emission alone buys.
+
+    Inputs: seed; residual damping factor; keyword args for RecencyBiasedReader.
+    Outputs: Answer.
+    Errors: none.
+    """
+    name = "factor2_reemit_only"
+
+    def __init__(self, seed=0, residual=0.35, **kw):
+        self.inner = RecencyBiasedReader(seed=seed, **kw)
+        self.inner.tail_gain *= residual
+        self.inner.head_gain *= residual
+
+    def read(self, item, ordered):
+        return self.inner.read(item, list(ordered))
+
+
+READERS = {"recency": RecencyBiasedReader, "ledger": LedgerReader,
+           "reorder_only": ReorderOnlyReader, "reemit_only": ReemitOnlyReader}
 
 # ---------------------------------------------------------------- statistics
 
