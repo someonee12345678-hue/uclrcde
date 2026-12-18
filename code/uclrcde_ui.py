@@ -982,11 +982,11 @@ def _answer(config: dict, request: dict, handlers: dict) -> dict:
         routed = {**request, "path": "/api/legal/app/" + action + mark + query}
         return _UI1_ANSWER({**config, "_source_route": _SOURCE_ROUTE_MARKER}, routed, handlers)
 
-    reply = _UI1_ANSWER(config, request, handlers)
-    if path == "/" and reply["http_status"] == 200 and (Path(config["ui_dir"]) / "keys.html").is_file():
-        import uclrcde_source_registry as sources
-
-        status, state = sources._source_screen_action(config, "GET", "sources", {}, None)
-        if status == 200 and state.get("first_run"):
-            return _serve_file(config, "keys.html", handlers)
-    return reply
+    # Owner, 17 Dec 2026: "they need a clean install. And it starts with just software."
+    # The root address always serves the legal workspace, first run included. Everything the
+    # workspace does without a key - court days, forms from prescribed text, the procedure
+    # checker, the evidence map - works on a clean install with no provider and no network, so
+    # a key screen is not a gate in front of it. Source setup stays one link away, from the
+    # workspace header, for anyone who wants a provider. It was a first-run redirect to
+    # keys.html before, which meant every clean device opened on a key form.
+    return _UI1_ANSWER(config, request, handlers)

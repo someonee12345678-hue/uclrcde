@@ -30,7 +30,15 @@ class UclrcdePhoneTests(unittest.TestCase):
             address = message.split()[-1]
             self.assertNotIn(":8530/", address)
             with urlopen(address, timeout=2) as response:
-                self.assertIn(job.NOTICE, response.read().decode())
+                page = response.read().decode()
+            self.assertIn(job.NOTICE, page)
+            # A clean install has no saved key and must still open on the workspace. The root
+            # address used to redirect to keys.html whenever the registry reported first_run,
+            # so every fresh device opened on a key form. Owner, 17 Dec 2026: a clean install
+            # "starts with just software". Setup stays reachable, as a link, never as a gate.
+            self.assertIn("UCLRCDE legal workspace", page)
+            self.assertNotIn("Your sources and free keys", page)
+            self.assertIn('href="/keys.html"', page)
             child.terminate()
             child.wait(5)
 

@@ -1277,7 +1277,14 @@ class UclrcdeBatchSR4Tests(unittest.TestCase):
 
     def test_sr_4_04_local_screen_saves_and_checks_keys_with_the_registered_adapters(self):
         port = self.serve_ui()
-        page_status, headers, page = self.request(port, "/")
+        # The root address serves the legal workspace, first run included: a clean install
+        # starts with just software and never opens on a key form (Owner, 17 Dec 2026). The
+        # source screen keeps its own address and the workspace links to it.
+        root_status, _root_headers, root_page = self.request(port, "/")
+        self.assertEqual(root_status, 200)
+        self.assertIn(b"UCLRCDE legal workspace", root_page)
+        self.assertIn(b'href="/keys.html"', root_page)
+        page_status, headers, page = self.request(port, "/keys.html")
         self.assertEqual(page_status, 200)
         self.assertIn(b"Your sources and free keys", page)
         self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
