@@ -13,6 +13,28 @@ import uclrcde_job as job
 
 
 class UclrcdePhoneTests(unittest.TestCase):
+    def test_3b_clean_install_opens_the_workspace_not_a_key_form(self):
+        """A clean install has no saved key, and must still open on the legal workspace.
+
+        The root address used to redirect to keys.html whenever the source registry reported
+        first_run, so every fresh device opened on a key form. Owner, 17 Dec 2026: a clean
+        install "starts with just software". The keyless parts of the workspace are the product,
+        so source setup is a link from it, never a gate in front of it.
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            runner = SimpleNamespace(home=Path(folder))
+            with patch.dict("os.environ", HOME=folder), tempfile.TemporaryFile(dir=folder) as lock:
+                message = job.launch(runner, ROOT / "code/uclrcde_start.py", lock)
+            child = runner.legal_child
+            self.addCleanup(child.wait, 5)
+            self.addCleanup(child.terminate)
+            with urlopen(message.split()[-1], timeout=2) as response:
+                page = response.read().decode()
+            self.assertIn("UCLRCDE legal workspace", page)
+            self.assertIn(job.NOTICE, page)
+            self.assertNotIn("Your sources and free keys", page)
+            self.assertIn('href="/keys.html"', page)
+
     def test_4_busy_port(self):
         try:
             busy = socket.socket()
