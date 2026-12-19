@@ -990,3 +990,133 @@ def _answer(config: dict, request: dict, handlers: dict) -> dict:
     # workspace header, for anyone who wants a provider. It was a first-run redirect to
     # keys.html before, which meant every clean device opened on a key form.
     return _UI1_ANSWER(config, request, handlers)
+
+
+# Optional five-tab workspace. Keep the original entry point and request checks.
+PAGE_FILES = (*PAGE_FILES, "app2.html", "app2.js", "app2.css")
+_previous_app_action = _app_action
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """Inputs: local config and command. Outputs: workspace data. Errors: ValueError for invalid requests."""
+    import uclrcde_packet as packet
+    import uclrcde_oracle as oracle
+    import uclrcde_law_math as law
+    import uclrcde_sources as sources
+    import uclrcde_court_days as days
+    import uclrcde_case_spine as spine
+
+    db, op = config["db_path"], data["op"]
+    if op == "law":
+        lookup = law.federal_version_on if data["library"] == "Federal" else sources.check_section_in_force_on
+        return lookup(db, data["document"], data["section"], data["date"])
+    if op == "support":
+        return law.child_support_estimate(db, data["request"])
+    if op == "days":
+        return days.count_court_day_deadlines(db, data["map"], [])
+    if op == "deadline":
+        return law.deadline_for(db, data["rule"], data["date"], data["jurisdiction"])
+    if op == "cite":
+        return {"citations": oracle.check_citations_in_library(db, data["text"])}
+
+    case = data["case_id"]
+    with closing(_open(db)) as conn:
+        if not _matter_exists(conn, case):
+            raise ValueError("Choose a registered matter.")
+        conn.execute("CREATE TABLE IF NOT EXISTS workspace_links (note_id INTEGER PRIMARY KEY, message_id TEXT UNIQUE)")
+        notes = conn.execute(
+            "SELECT n.note_id, n.text, l.message_id FROM ui_thread_notes n LEFT JOIN workspace_links l "
+            "ON n.note_id=l.note_id WHERE n.case_id=? AND n.thread='BURNER' ORDER BY n.note_id", (case,)
+        ).fetchall()
+        messages = {m["message_id"]: m for m in packet._message_rows(conn, case)}
+    if op == "sort":
+        note, content, mid = next(row for row in notes if row[0] == data["note"])
+        choice = data["choice"]
+        if choice not in ("NEW_FACT", "CORRECTION", "MORE_COMING", "QUESTION"):
+            raise ValueError("Choose a message type.")
+        result = packet.sort_incoming_message(db, case, {
+            "text": content, "message_id": mid, "replaces_fact_id": data.get("target")
+        }, choice)
+        if not mid and result.get("message_id"):
+            with closing(_open(db)) as conn, conn:
+                conn.execute("INSERT INTO workspace_links VALUES (?, ?)", (note, result["message_id"]))
+        return result
+
+    items = [{"id": n, "text": t, "kind": messages.get(mid, {}).get("classification"),
+              "fact": messages.get(mid, {}).get("fact_id"), "choices": packet._choices(t)}
+             for n, t, mid in notes]
+    gate = packet.ready_to_answer(db, case)
+    ready = gate["ready"] and all(item["kind"] for item in items)
+    if op == "collect":
+        return {"items": items, "ready": ready, "reason": gate.get("reason")}
+    if op not in ("prepare", "preview", "check"):
+        raise ValueError("Unknown workspace action.")
+    packet.consolidate_case_memory(db, case)
+    summary = packet.case_summary(db, case)
+    if summary["status"] != "OK":
+        raise ValueError(summary["reason"])
+    sections = summary["sections"]
+    sections.pop("Next deadlines", None)
+    if summary["thread_ids"]:
+        sections["Case spine"] = spine.build_summary_packet(db, case)["packet_text"]
+    clean = json.dumps({k: v for k, v in sections.items() if v and k != "Open questions"},
+                       ensure_ascii=False, indent=2)
+    revision = hashlib.sha256(json.dumps([items, sections], sort_keys=True).encode()).hexdigest()
+    if op == "prepare":
+        return {"ready": ready, "sections": sections, "revision": revision, "reason": gate.get("reason")}
+    if not ready or data.get("revision") != revision:
+        raise ValueError("Sort all items and confirm the current case in Prepare.")
+    question = data["question"].strip()
+    package = oracle.build_prompt_package(db, case, config.get("guide_folder", Path(__file__).parent / "local-review"),
+                                          data["phrases"], question)
+    if package["status"] != "READY":
+        return package
+    if any(p["doc_id"] in messages for p in package["passages"]):
+        raise ValueError("Choose evidence from locked documents outside Collect.")
+    prefix = package["package_text"].removesuffix("\n\nQUESTION\n" + question + "\n\nANSWER FORM\n" + oracle.ANSWER_FORM)
+    preview = (prefix + "\n\nANSWER FORM\n" + oracle.ANSWER_FORM + "\n\nCONFIRMED CASE\n" + clean
+               + "\n\nQUESTION\n" + question)
+    if len(preview) > 24000:
+        raise ValueError("The confirmed packet exceeds 24,000 characters.")
+    if op == "check":
+        if data["preview"] != preview:
+            raise ValueError("The packet changed. Preview it again.")
+        return oracle.check_answer(db, package, data["reply"])
+    return {"preview": preview, "passages": package["passages"]}
+
+
+def _app_action(config: dict, method: str, action: str, query: dict, body: dict | None) -> dict:
+    """Inputs: checked application request. Outputs: JSON reply. Errors: invalid commands return 400."""
+    if action != "workspace":
+        return _previous_app_action(config, method, action, query, body)
+    if method != "POST":
+        return _refused(405, "Use POST.")
+    try:
+        return _json_reply(200, {**_workspace(config, body), "notice": core.LEGAL_INFORMATION_NOTICE})
+    except (ValueError, TypeError, KeyError, StopIteration, AttributeError) as error:
+        return _json_reply(400, {"reason": str(error) or "Invalid workspace request.",
+                                 "notice": core.LEGAL_INFORMATION_NOTICE})
+
+
+_workspace_command = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """Inputs: command and local settings. Outputs: matter-aware results. Errors: invalid matter or map."""
+    if data["op"] == "days":
+        import uclrcde_ui_route as route
+        import uclrcde_court_days as days
+
+        db = config["db_path"]
+        with closing(_open(db)) as conn:
+            if not _matter_exists(conn, data["case_id"]):
+                raise ValueError("Choose a registered matter.")
+        completed = route._done_list(db, data["case_id"], data["map"])
+        return days.count_court_day_deadlines(db, data["map"], completed)
+    result = _workspace_command(config, data)
+    if data["op"] == "prepare":
+        import uclrcde_packet as packet
+
+        memory = packet.consolidate_case_memory(config["db_path"], data["case_id"])
+        result["sections"]["Memory status (local only)"] = memory.get("items", [])
+    return result
