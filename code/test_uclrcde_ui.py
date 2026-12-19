@@ -388,5 +388,103 @@ class UclrcdeBatchUI1Tests(unittest.TestCase):
         self.assertTrue(all(callable(handler) for handler in handlers.values()))
 
 
+class UclrcdeBatchUI2DraftTests(unittest.TestCase):
+    """Synthetic checks for the five-tab entry point."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Inputs: class. Outputs: canary. Errors: none."""
+        print("Canary check: COLLECT -> Prepare -> Ask -> Steps -> Tools")
+
+    def setUp(self) -> None:
+        """Inputs: none. Outputs: temporary matter. Errors: setup failure."""
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.config = _config(temp.name, ui_dir=str(UI_FOLDER))
+        self.case = "MATTER-SYNTH-0001"
+        self.db = self.config["db_path"]
+        _register(self.db, self.case)
+
+    def _call(self, op: str, status: int = 200, **fields) -> dict:
+        data = {"case_id": self.case, "op": op, **fields}
+        reply = ui.handle_legal_request(self.config, _request("POST", "/api/legal/app/workspace", data))
+        self.assertEqual(reply["http_status"], status, reply)
+        result = json.loads(reply["body"])
+        self.assertEqual(result["notice"], core.LEGAL_INFORMATION_NOTICE)
+        return result
+
+    def test_1_collect_first_and_manifest_scope(self) -> None:
+        """Inputs: page URLs. Outputs: order and scope checks. Errors: assertion failure."""
+        import re
+        from urllib.parse import urljoin
+        page = ui.handle_legal_request(self.config, _request(path="/app2.html"))["body"].decode()
+        self.assertEqual(re.findall(r'<section id="(\w+)"', page), ["Collect", "Prepare", "Ask", "Steps", "Tools"])
+        self.assertIn('<section id="Collect">', page)
+        self.assertIn('<button aria-current="page">Collect</button>', page)
+        self.assertIn(core.LEGAL_INFORMATION_NOTICE, page)
+        manifest = json.loads(ui.handle_legal_request(self.config, _request(path="/manifest.webmanifest"))["body"])
+        base = "http://127.0.0.1/manifest.webmanifest"
+        self.assertTrue(urljoin(base, manifest["start_url"]).startswith(urljoin(base, manifest["scope"])))
+        self.assertEqual(ui.handle_legal_request(self.config, _request(path="/app2.py"))["http_status"], 404)
+
+    def test_2_sort_prepare_preview_and_stale_refusal(self) -> None:
+        """Inputs: notes and locked text. Outputs: readiness and exact quotes. Errors: assertion failure."""
+        at = "2026-12-19T00:00:00Z"
+        core.ingest_and_lock_legal_source_document(self.db, self.case, "DOC-SYNTH-1", "Synthetic source",
+                                                   "The blue folder is closed.", "PUBLIC_LAW")
+        for text in ("The box is green.", "Where is the box?"):
+            ui.add_thread_note(self.db, self.case, "BURNER", text, at)
+        notes = self._call("collect")["items"]
+        self._call("sort", 400, note=notes[0]["id"], choice="INVALID")
+        self._call("sort", note=notes[0]["id"], choice="NEW_FACT")
+        self.assertFalse(self._call("prepare")["ready"])
+        self._call("preview", 400)
+        self._call("sort", note=notes[1]["id"], choice="QUESTION")
+        prepared = self._call("prepare")
+        self.assertTrue(prepared["ready"])
+        args = dict(revision=prepared["revision"], question="What colour is the folder?", phrases=["blue folder"])
+        result = self._call("preview", **args)
+        self.assertTrue(result["preview"].endswith(args["question"]))
+        self.assertIn("The box is green.", result["preview"])
+        self.assertNotIn("Where is the box?", result["preview"])
+        self.assertIn("blue folder", result["passages"][0]["snippet"])
+        self._call("check", 400, **args, preview="changed", reply="{}")
+        self.assertNotEqual(self._call("check", **args, preview=result["preview"], reply="{}")["status"], "READY")
+        ui.add_thread_note(self.db, self.case, "BURNER", "More coming.", at)
+        self._call("preview", 400, **args)
+
+    def test_3_deadlines_and_registration(self) -> None:
+        """Inputs: assets and malformed commands. Outputs: safety checks. Errors: assertion failure."""
+        script = _page_texts()["app2.js"]
+        self.assertIn('if (op === "days" || op === "deadline") form.append(node("p", "You are responsible for your own dates"))', script)
+        self.assertIn('el("ready").disabled = !result.ready', script)
+        self.assertIn("window.uclrcdeScreens", script)
+        for screen in ui.SCREEN_PLAN:
+            source = (UI_FOLDER / screen["script"]).read_text(encoding="utf-8")
+            self.assertIn('register("' + screen["screen_id"] + '"', source)
+        self.assertEqual(ui._check_script("app2.js", script), [])
+        self.assertTrue(ui._check_script("app2.js", script + "\nnode.innerHTML = '';"))
+        self._call("unknown", 400)
+        self.assertEqual(self._call("cite", text="A blue folder")["citations"], [])
+        self._call("law", 400)
+
+
+    def test_4_clean_copy_includes_only_regular_guide(self) -> None:
+        """Inputs: temporary program. Outputs: guide inclusion checks. Errors: assertion failure."""
+        import shutil
+        import uclrcde_source_registry as registry
+
+        repo = Path(self.db).parents[1] / "program"
+        for member in registry._clean_copy_members(UI_FOLDER.parent):
+            target = repo / member.relative_to(UI_FOLDER.parent)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(member, target)
+        guide = repo / "code" / "local-review" / "SKILL.md"
+        self.assertIn(guide, registry._clean_copy_members(repo))
+        guide.unlink()
+        with self.assertRaises(ValueError):
+            registry._clean_copy_members(repo)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

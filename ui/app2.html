@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Legal workspace</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="app2.css">
+<script defer src="app2.js"></script>
+</head>
+<body>
+<header><strong>Legal workspace</strong>
+<details><summary>Information, not legal advice</summary>
+<p id="notice">Notice: this is procedural legal information, not legal advice. Check every step and deadline against the court's own rules, and speak to a lawyer, duty counsel or legal aid where you can.</p>
+</details>
+<label for="matter">Working on</label><select id="matter"></select>
+<p class="advanced" id="identifier"></p></header>
+<p role="alert" id="error"></p>
+<main>
+<section id="Collect">
+<h1>Collect</h1>
+<label for="thought">Tell us anything. Questions, facts, worries, corrections.</label>
+<textarea id="thought" maxlength="4000" rows="5"></textarea>
+<p>Stays on this device. Use your keyboard’s offline microphone to dictate.</p>
+<button id="add">Save thought</button>
+<button id="move">Move to Prepare</button>
+<p id="progress" role="status"></p><div id="notes"></div>
+<details><summary>Burner notes</summary><button id="handoff">View local handoff</button><pre id="burner"></pre></details>
+</section>
+<section id="Prepare" hidden><h1>Prepare</h1>
+<p>Review each part of your case. Open questions stay here.</p>
+<div id="parts"></div><p id="blocked"></p>
+<button id="ready" disabled>Ready to ask</button></section>
+<section id="Ask" hidden><h1>Ask</h1>
+<p id="gate">Confirm your case in Prepare first.</p>
+<fieldset id="askFields" disabled>
+<label for="phrase">Exact words from locked sources, one phrase per line</label>
+<textarea id="phrase"></textarea>
+<label for="question">Your question</label><textarea id="question"></textarea>
+<button id="preview">Preview packet</button>
+<div id="packet" hidden>
+<h2>What you will share</h2>
+<p>Left out of the case summary are open questions and the raw Burner log. Check for private details before copying.</p>
+<pre id="exact"></pre>
+<button id="copy">Copy for manual sending</button><p id="copied" role="status"></p>
+<div id="quotes"></div>
+<label for="reply">Paste the JSON answer</label><textarea id="reply"></textarea>
+<button id="check">Check answer</button><article id="answer"></article>
+</div></fieldset>
+<button id="follow">Collect a follow-up</button></section>
+<section id="Steps" hidden><h1>Steps</h1>
+<p>You are responsible for your own dates</p><div id="screens"></div></section>
+<section id="Tools" hidden><h1>Tools</h1>
+<div id="utilities"></div>
+<a href="keys.html">Sources and free keys</a>
+<h2>Settings</h2>
+<button role="switch" aria-checked="false" id="advanced">Advanced off</button>
+<button id="large" aria-pressed="false">Large text</button>
+<p class="advanced">Matter ID appears above. Procedure map IDs are used by the court tools. Chatbot instructions appear in the packet preview.</p>
+</section></main>
+<nav aria-label="Workspace"><button aria-current="page">Collect</button><button>Prepare</button><button>Ask</button><button>Steps</button><button>Tools</button></nav>
+</body></html>

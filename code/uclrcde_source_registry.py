@@ -2359,3 +2359,17 @@ def build_clean_copy(repo_dir, out_zip, *, db_path=_USE_OPEN_REGISTRY):
             _REDACTION_DB.reset(scope)
     except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
         return _base_result("REFUSED", "Pass a readable db_path for the source registry.")
+
+
+_program_members = _clean_copy_members
+
+
+def _clean_copy_members(repo: Path) -> list[Path]:
+    """Inputs: program root. Outputs: program files including the Ask guide. Errors: unsafe or missing guide."""
+    members = _program_members(repo)
+    guide = repo / "code" / "local-review" / "SKILL.md"
+    if (repo / "ui" / "app2.html").is_file():
+        if guide.parent.is_symlink() or guide.is_symlink() or not guide.is_file():
+            raise ValueError("The local Ask guide must be a regular file.")
+        members.append(guide)
+    return members
