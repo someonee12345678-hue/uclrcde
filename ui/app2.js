@@ -514,3 +514,70 @@
   });
   el("matter").addEventListener("change", () => { showPapers().catch(() => {}); });
 })();
+
+// B25 job 3 (apccs #599): the meaning check behind Ask. The person pastes
+// two answers, from two different AI companies; they see the exact words
+// and the plain reading side by side and tap yes; only then may a opened
+// answer be kept. A second AI may object; it may never approve.
+(() => {
+  const el = id => document.getElementById(id);
+  const node = (tag, text = "") => { const item = document.createElement(tag); item.textContent = text; return item; };
+  const packet = el("packet");
+  if (!packet) return;
+  const box = node("div");
+  const company1 = node("input"); company1.id = "company1"; company1.setAttribute("aria-label", "First answer's AI company");
+  const company2 = node("input"); company2.id = "company2"; company2.setAttribute("aria-label", "Second answer's AI company");
+  const saw = node("input"); saw.type = "checkbox"; saw.id = "sawSideBySide";
+  const initials = node("input"); initials.id = "keepInitials"; initials.setAttribute("aria-label", "Your initials, to keep an opened answer");
+  const meaning = node("button", "Check meaning");
+  const keep = node("button", "Keep this answer"); keep.disabled = true;
+  const out = node("article"); out.id = "meaning";
+  const line = (label, field) => { const wrap = node("label", label); wrap.append(field); return wrap; };
+  box.append(node("h2", "Meaning check"), line("First answer's AI company", company1),
+    line("Second answer's AI company (a different company)", company2),
+    line("I saw the exact words and the plain reading side by side, and the reading is right", saw),
+    meaning, out, line("Your initials", initials), keep);
+  packet.append(box);
+  let request = null, lastGate = null;
+  document.addEventListener("uclrcde:request", event => { request = event.detail; });
+  meaning.addEventListener("click", async event => {
+    event.preventDefault();
+    out.replaceChildren(node("p", "Checking meaning..."));
+    try {
+      const matter = el("matter").value;
+      const prepResponse = await fetch("/api/legal/app/workspace", {method: "POST",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify({op: "prepare", case_id: matter})});
+      const prep = await prepResponse.json();
+      if (!prepResponse.ok) throw Error(prep.reason || "Prepare the case first");
+      const body = {op: "gate_check", case_id: matter,
+        revision: prep.revision, question: el("question").value,
+        phrases: el("phrase").value.split("\n").filter(Boolean),
+        reply: el("reply").value, reply2: el("reply2").value,
+        on_date: new Date().toISOString().slice(0, 10),
+        company: company1.value, second_company: company2.value,
+        person_confirmed: saw.checked};
+      const response = await fetch("/api/legal/app/workspace", {method: "POST",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+      const result = await response.json();
+      if (!response.ok) throw Error(result.reason || "Request refused");
+      lastGate = result.gate; request = body;
+      const claim = result.gate.claim_gate;
+      const lines = [node("strong", result.gate.label || claim.label)];
+      for (const item of claim.display.exact_words_first) lines.push(node("blockquote", item.exact_words || ""));
+      for (const item of claim.display.plain_reading_under) lines.push(node("p", item.says + " (" + item.marker + ")"));
+      if (claim.status === "CLOSED") for (const f of claim.failed) lines.push(node("p", f.gate + ": " + f.why));
+      keep.disabled = !(claim.status === "OPEN" && result.gate.status === "OPEN");
+      out.replaceChildren(...lines);
+    } catch (error) { out.replaceChildren(node("p", error.message)); }
+  });
+  keep.addEventListener("click", async event => {
+    event.preventDefault();
+    if (!request) return;
+    const response = await fetch("/api/legal/app/workspace", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({...request, op: "keep_answer", confirmed_by: initials.value})});
+    const result = await response.json();
+    out.append(node("p", response.ok ? "Saved. This question will not need researching twice." : (result.reason || "Could not save.")));
+    if (response.ok) keep.disabled = true;
+  });
+})();
