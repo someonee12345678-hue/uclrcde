@@ -1120,3 +1120,26 @@ def _workspace(config: dict, data: dict) -> dict:
         memory = packet.consolidate_case_memory(config["db_path"], data["case_id"])
         result["sections"]["Memory status (local only)"] = memory.get("items", [])
     return result
+
+
+# ---------------------------------------------------------------------------
+# B22 backup status (apccs #594): the workspace can ask for the backup
+# state so a failed restore test or a stale backup (none in 7 days) shows
+# as a warning in the app. Reads only; never starts or stops anything.
+# ---------------------------------------------------------------------------
+
+_B22_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    if isinstance(data, dict) and data.get("op") == "backup_status":
+        import uclrcde_syncthing as _sync
+        from datetime import date as _date
+        from pathlib import Path as _Path
+        workspace = _Path(config["db_path"]).resolve().parent
+        status = {"stale": _sync.stale_warning(workspace, _date.today().isoformat()),
+                  "shared_folder_problems": _sync.audit_shared_folder(workspace),
+                  "manifest_entries": len(_sync.read_manifest(workspace))}
+        status["warning"] = bool(status["stale"]["stale"] or status["shared_folder_problems"])
+        return status
+    return _B22_PREV_WORKSPACE(config, data)
