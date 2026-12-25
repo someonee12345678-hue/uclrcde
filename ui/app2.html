@@ -32,6 +32,31 @@
 <button id="newcase-go">Start a practice case</button>
 <p id="newcase-result" role="status"></p>
 </form>
+<div id="lesson">
+<h2>Add a law, step by step</h2>
+<p>The top half is the official page. The bottom half is your pad: one small step at a time.</p>
+<label for="lesson-url">The law's own official address</label><input id="lesson-url" autocomplete="off">
+<label for="lesson-name">Rule name</label><input id="lesson-name" autocomplete="off">
+<label for="lesson-number">Rule number</label><input id="lesson-number" autocomplete="off">
+<div id="lesson-steps"></div>
+<iframe id="lesson-frame" title="Official law page" hidden></iframe>
+<p id="lesson-beside" role="status"></p>
+<label for="lesson-dateline">Date line you read on the page (for example 2026-12-01)</label><input id="lesson-dateline" autocomplete="off">
+<label for="lesson-paste">Paste the whole rule here</label><textarea id="lesson-paste" rows="5"></textarea>
+<button id="lesson-save">Check my paste and save the rule</button>
+<p id="lesson-result" role="status"></p>
+</div>
+<div id="papers">
+<h2>Add a paper</h2>
+<p>Keep the original first: the app stores the file exactly as it arrived before it reads anything.</p>
+<label for="paper-file">Choose a file (up to 25 MB)</label><input id="paper-file" type="file">
+<label for="paper-title">Plain name for it (for example: letter from the landlord)</label><input id="paper-title" autocomplete="off">
+<button id="paper-add">Add a paper</button>
+<label for="paper-paste">Or paste the words of a paper</label><textarea id="paper-paste" rows="4"></textarea>
+<button id="paper-paste-add">Add the pasted paper</button>
+<p id="paper-counts" role="status"></p>
+<div id="paper-list"></div>
+</div>
 <label for="thought">Tell us anything. Questions, facts, worries, corrections.</label>
 <textarea id="thought" maxlength="4000" rows="5"></textarea>
 <p>Stays on this device. Use your keyboard’s offline microphone to dictate.</p>

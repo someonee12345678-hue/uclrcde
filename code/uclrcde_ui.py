@@ -1279,3 +1279,176 @@ def _workspace(config: dict, data: dict) -> dict:
     answers = [data.get("reply") or "", data.get("reply2") or ""]
     result = gate.gate_answer(config["db_path"], packet, answers, data.get("on_date") or None)
     return {"gate": result, "passages": preview["passages"]}
+
+
+# ---------------------------------------------------------------- B25 job 2: the way in for papers and laws (apccs #598)
+# Existing bytes above are unchanged. The lesson screen frames BC Laws (the
+# one source that allows framing); Justice Laws, CanLII and gov.bc.ca refuse
+# framing, so the pad opens those beside it instead.
+CSP = CSP.replace("default-src 'self';", "default-src 'self'; frame-src https://www.bclaws.gov.bc.ca;")
+
+_B25_PREV_WORKSPACE = _workspace
+_B25_UPLOAD_PATH = "/api/legal/app/upload"
+
+
+def _b25_workspace_dir(config: dict) -> Path:
+    """Inputs: the config. Outputs: the workspace folder holding originals/. Errors: none."""
+    return Path(str(config.get("workspace_dir") or Path(str(config["db_path"])).parent / "workspace"))
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B25 layer: law-lesson and paper ops; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op == "law_lesson_plan":
+        import uclrcde_intake as intake
+
+        return intake.lesson_for_url(data["source_url"])
+    if op == "law_lesson":
+        import uclrcde_intake as intake
+
+        return intake.add_law_lesson(
+            config["db_path"], data["case_id"], rule_name=data["rule_name"], rule_number=data["rule_number"],
+            source_url=data["source_url"], paste_text=data["paste"], paste_date_line=data["paste_date_line"],
+            official_date_line=data["official_date_line"], fetched_on=data["fetched_on"], today=data["today"],
+            approved_by_person=bool(data.get("approved")), base_url=data.get("base_url"),
+            document=tuple(data["document"]) if data.get("document") else None,
+            online=bool(data.get("online", True)), heading=data.get("heading"), twin=data.get("twin"),
+            in_force_from=data.get("in_force_from") or None, in_force_to=data.get("in_force_to") or None)
+    if op == "papers":
+        import uclrcde_intake as intake
+
+        db = config["db_path"]
+        with closing(_open(db)) as conn:
+            if not _matter_exists(conn, data["case_id"]):
+                raise ValueError("Choose a registered matter.")
+        return {"papers": intake.list_papers(db, data["case_id"]),
+                "counts": intake.paper_counts(db, data["case_id"]),
+                "lessons": intake.list_law_lessons(db, data["case_id"])}
+    if op == "add_paper_text":
+        import uclrcde_intake as intake
+
+        name = str(data.get("filename") or "pasted paper.txt")
+        return intake.add_paper_bytes(config["db_path"], data["case_id"], _b25_workspace_dir(config), name,
+                                      str(data["text"]).encode("utf-8"), str(data.get("from_whom") or ""),
+                                      str(data.get("how_arrived") or ""), "", str(data.get("title") or ""))
+    if op == "add_paper_typed":
+        import uclrcde_intake as intake
+
+        return intake.add_typed_words(config["db_path"], data["case_id"], data["paper_id"],
+                                      data["words"], data["page_number"])
+    return _B25_PREV_WORKSPACE(config, data)
+
+
+def handle_upload_request(config: dict, request: dict) -> dict:
+    """Answer one paper upload whose body is the file's raw bytes.
+
+    The normal door stops at MAX_BODY_BYTES, so files use this address.
+    Same safety checks as the rest of the server: this computer only
+    (127.0.0.1), the server's own Host header, POST only. The limit here is
+    the intake limit of 25 MB. Metadata rides in headers: X-Case-Id,
+    X-File-Name, and optionally X-Plain-Title, X-From-Whom, X-How-Arrived.
+    """
+    import uclrcde_intake as intake
+
+    problem = _config_problem(config)
+    if problem:
+        return _refused(500, problem)
+    headers = _plain(request.get("headers"))
+    if request.get("client_ip") != "127.0.0.1":
+        return _refused(403, "only this computer may call this server")
+    if headers.get("host") not in (f"127.0.0.1:{config['port']}", f"localhost:{config['port']}"):
+        return _refused(403, "the Host header is not this server's own address")
+    if str(request.get("method", "")).upper() != "POST":
+        return _refused(405, "this address only answers POST", {"Allow": "POST"})
+    from urllib.parse import unquote
+
+    case_id = headers.get("x-case-id", "")
+    name = unquote(headers.get("x-file-name", ""))
+    if not case_id or not name:
+        return _refused(400, "the upload needs X-Case-Id and X-File-Name headers")
+    data = _body_bytes(request.get("body"))
+    if len(data) > intake.MAX_UPLOAD_BYTES:
+        return _refused(413, "the file is over the 25 MB limit")
+    try:
+        result = intake.add_paper_bytes(config["db_path"], case_id, _b25_workspace_dir(config), name, data,
+                                        unquote(headers.get("x-from-whom", "")), unquote(headers.get("x-how-arrived", "")),
+                                        "", unquote(headers.get("x-plain-title", "")))
+    except ValueError as error:
+        return _json_reply(400, {"status": "ERROR", "reason": str(error), "notice": core.LEGAL_INFORMATION_NOTICE})
+    return _json_reply(200, {**result, "notice": core.LEGAL_INFORMATION_NOTICE})
+
+
+def handle_upload_stream(config: dict, headers: dict, client_ip: str, chunks) -> dict:
+    """The streaming twin of handle_upload_request: bytes go to disk as they arrive."""
+    import uclrcde_intake as intake
+
+    plain = _plain(headers)
+    if client_ip != "127.0.0.1":
+        return _refused(403, "only this computer may call this server")
+    if plain.get("host") not in (f"127.0.0.1:{config['port']}", f"localhost:{config['port']}"):
+        return _refused(403, "the Host header is not this server's own address")
+    from urllib.parse import unquote
+
+    case_id = plain.get("x-case-id", "")
+    name = unquote(plain.get("x-file-name", ""))
+    if not case_id or not name:
+        return _refused(400, "the upload needs X-Case-Id and X-File-Name headers")
+    try:
+        result = intake.add_paper_stream(config["db_path"], case_id, _b25_workspace_dir(config), name, chunks,
+                                         unquote(plain.get("x-from-whom", "")), unquote(plain.get("x-how-arrived", "")),
+                                         "", unquote(plain.get("x-plain-title", "")))
+    except ValueError as error:
+        return _json_reply(400, {"status": "ERROR", "reason": str(error), "notice": core.LEGAL_INFORMATION_NOTICE})
+    return _json_reply(200, {**result, "notice": core.LEGAL_INFORMATION_NOTICE})
+
+
+_B25_PREV_ANSWER = _answer
+
+
+def _answer(config: dict, request: dict, handlers: dict) -> dict:
+    """B25 layer: the upload address is answered before the JSON door can cap its body."""
+    path = str(request.get("path", "")).partition("?")[0]
+    if path == _B25_UPLOAD_PATH:
+        return handle_upload_request(config, request)
+    return _B25_PREV_ANSWER(config, request, handlers)
+
+
+_B25_PREV_MAKE_HANDLER = _make_handler
+
+
+def _make_handler(config: dict, handlers: dict):
+    """B25 layer: on the upload address the socket handler streams the body to disk in chunks,
+    instead of reading it into memory under the normal door's cap. All other requests are unchanged."""
+    base = _B25_PREV_MAKE_HANDLER(config, handlers)
+
+    class B25UploadHandler(base):
+        """Passes uploads to handle_upload_stream chunk by chunk. Inputs: HTTP requests. Outputs: replies."""
+
+        def do_POST(self) -> None:
+            """Answer a POST; stream when the path is the upload address. Errors: OSError if the client leaves."""
+            if self.path.partition("?")[0] != _B25_UPLOAD_PATH:
+                return super()._serve()
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+
+            def chunks():
+                remaining = length
+                while remaining > 0:
+                    block = self.rfile.read(min(65536, remaining))
+                    if not block:
+                        break
+                    remaining -= len(block)
+                    yield block
+
+            reply = handle_upload_stream(config, dict(self.headers.items()), self.client_address[0], chunks())
+            data = reply["body"] if isinstance(reply["body"], bytes) else str(reply["body"]).encode("utf-8")
+            self.send_response(reply["http_status"])
+            for name, value in reply["headers"].items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.connection.sendall(data)
+
+    return B25UploadHandler

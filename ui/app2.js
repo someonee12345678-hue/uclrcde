@@ -393,3 +393,124 @@
     }
   }).observe(document.getElementById("screens"), {childList:true, subtree:true, characterData:true});
 })();
+
+// B25 job 2: add a law as a lesson, and add a paper, on Collect.
+// The lesson pad talks to the workspace ops law_lesson_plan / law_lesson;
+// papers go through the streaming upload address or the paste box.
+(() => {
+  const el = id => document.getElementById(id);
+  const node = (tag, text = "") => {
+    const item = document.createElement(tag);
+    item.textContent = text;
+    return item;
+  };
+  const api = async (path, data) => {
+    const response = await fetch("/api/legal/" + path, data ? {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
+    } : {});
+    const result = await response.json();
+    if (!response.ok) throw Error(result.reason || "Request refused");
+    return result;
+  };
+  const workspace = (op, data = {}) => api("app/workspace", {op, case_id: el("matter").value, ...data});
+  const say = (id, text) => { el(id).textContent = text; };
+
+  // --- the lesson: one tap per step, in order
+  let stepDone = 0;
+  async function planLesson() {
+    const plan = await workspace("law_lesson_plan", {source_url: el("lesson-url").value});
+    const box = el("lesson-steps");
+    box.replaceChildren();
+    stepDone = 0;
+    plan.steps.forEach((step, index) => {
+      const button = node("button", (index + 1) + ". " + step);
+      button.disabled = index !== 0;
+      button.addEventListener("click", async () => {
+        if (index === 0) {
+          if (plan.framed) {
+            el("lesson-frame").hidden = false;
+            el("lesson-frame").src = plan.source_url;
+            say("lesson-beside", "The official page is open in the top half.");
+          } else {
+            window.open(plan.source_url, "_blank", "noopener");
+            say("lesson-beside", plan.source_name + " will not sit inside a frame, so it opened beside this pad.");
+          }
+        }
+        stepDone = index + 1;
+        [...box.children].forEach((child, i) => { child.disabled = i !== stepDone; });
+      });
+      box.append(button);
+    });
+    say("lesson-result", "Follow the steps, one tap each.");
+  }
+  el("lesson-url").addEventListener("change", () => {
+    planLesson().catch(error => say("lesson-result", error.message));
+  });
+  el("lesson-save").addEventListener("click", async () => {
+    try {
+      const result = await workspace("law_lesson", {
+        rule_name: el("lesson-name").value, rule_number: el("lesson-number").value,
+        source_url: el("lesson-url").value, paste: el("lesson-paste").value,
+        paste_date_line: el("lesson-dateline").value, official_date_line: el("lesson-dateline").value,
+        fetched_on: new Date().toISOString().slice(0, 10), today: new Date().toISOString().slice(0, 10),
+        approved: true, online: navigator.onLine
+      });
+      say("lesson-result", result.line || result.status);
+    } catch (error) { say("lesson-result", error.message); }
+  });
+
+  // --- papers
+  async function showPapers() {
+    const result = await workspace("papers");
+    const counts = result.counts;
+    say("paper-counts", "Received " + counts.received + ", stored " + counts.stored +
+      ", read " + counts.read + ", not read yet " + counts.not_read_yet + ".");
+    const list = el("paper-list");
+    list.replaceChildren();
+    for (const paper of result.papers) {
+      const line = node("p", paper.plain_name + " — " + paper.line);
+      list.append(line);
+      if (paper.status === "NOT_READ") {
+        const words = document.createElement("textarea");
+        words.setAttribute("aria-label", "Words from " + paper.plain_name);
+        const page = document.createElement("input");
+        page.type = "number";
+        page.min = "1";
+        page.setAttribute("aria-label", "Page number");
+        const save = node("button", "Save these words with the page number");
+        save.addEventListener("click", async () => {
+          try {
+            await workspace("add_paper_typed", {paper_id: paper.paper_id, words: words.value, page_number: Number(page.value)});
+            await showPapers();
+          } catch (error) { say("paper-counts", error.message); }
+        });
+        list.append(words, page, save);
+      }
+    }
+  }
+  el("paper-add").addEventListener("click", async () => {
+    const file = el("paper-file").files[0];
+    if (!file) { say("paper-counts", "Choose a file first."); return; }
+    try {
+      const response = await fetch("/api/legal/app/upload", {
+        method: "POST",
+        headers: {"X-Case-Id": el("matter").value, "X-File-Name": encodeURIComponent(file.name),
+                  "X-Plain-Title": encodeURIComponent(el("paper-title").value)},
+        body: file
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.reason || "Upload refused");
+      say("paper-counts", result.line || result.status);
+      await showPapers();
+    } catch (error) { say("paper-counts", error.message); }
+  });
+  el("paper-paste-add").addEventListener("click", async () => {
+    try {
+      const result = await workspace("add_paper_text", {text: el("paper-paste").value,
+        title: el("paper-title").value, filename: "pasted paper.txt"});
+      say("paper-counts", result.line || result.status);
+      await showPapers();
+    } catch (error) { say("paper-counts", error.message); }
+  });
+  el("matter").addEventListener("change", () => { showPapers().catch(() => {}); });
+})();

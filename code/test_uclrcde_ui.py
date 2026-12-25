@@ -486,5 +486,333 @@ class UclrcdeBatchUI2DraftTests(unittest.TestCase):
             registry._clean_copy_members(repo)
 
 
+class UclrcdeBatchB25IntakeTests(unittest.TestCase):
+    """B25 job 2 (apccs #598): add a law as a lesson, and add a paper. Made-up data only."""
+
+    CASE = "MATTER-SYNTH-0001"
+    RULE_TEXT = "Synthetic Orchard Charter\n1\nStore a lantern beside the synthetic orchard."
+    BC_URL = "https://www.bclaws.gov.bc.ca/civix/document/id/complete/synthetic-index/synthetic-doc-0"
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: B25 intake -> originals first, paste checked word by word", flush=True)
+
+    def setUp(self):
+        import uclrcde_intake as intake
+
+        self.intake = intake
+        scratch = tempfile.TemporaryDirectory(prefix="uclrcde_b25_intake_")
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.db = str(self.root / "synthetic.db")
+        self.workspace = self.root / "workspace"
+        core.init_uclrcde_db_and_register_matter(self.db, self.CASE, "Jane Roe made-up matter", "BC", "Small Claims", "APPLICANT")
+
+    # -- helpers ---------------------------------------------------------
+    def lock_bc(self, text=None):
+        import uclrcde_sources as sources
+
+        core.ingest_and_lock_legal_source_document(self.db, self.CASE, "BC-SYNTH-1", "Made-Up Orchard Act",
+                                                   text or self.RULE_TEXT, "PUBLIC_LAW")
+        sources._ensure_tables(self.db)
+        conn = core.open_uclrcde_db(self.db)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO source_provenance (doc_id, citation, dataset, source_url, upstream_license, "
+                    "license_layers, noncommercial, label, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ("BC-SYNTH-1", "[RSBC 2099] c. 999", "LEGISLATION-BC", self.BC_URL, "Made-up terms",
+                     "{}", 0, "Unofficial copy (made-up)", "2026-12-25T00:00:00+00:00"))
+        finally:
+            conn.close()
+        return "BC-SYNTH-1"
+
+    def finish(self, doc_id, **changes):
+        args = dict(rule_name="Made-Up Orchard Act", rule_number="1", source_url=self.BC_URL,
+                    paste_text=self.RULE_TEXT, paste_date_line="2026-11-29",
+                    official_date_line="2026-11-29", fetched_on="2026-12-25", today="2026-12-25")
+        args.update(changes)
+        return self.intake.finish_law_lesson(self.db, self.CASE, doc_id, **args)
+
+    def docx_bytes(self, document_xml, extra=None):
+        import io as _io
+        import zipfile as _zip
+
+        buffer = _io.BytesIO()
+        with _zip.ZipFile(buffer, "w") as archive:
+            archive.writestr("word/document.xml", document_xml)
+            for name, payload in (extra or {}).items():
+                archive.writestr(name, payload)
+        return buffer.getvalue()
+
+    # -- Part A: the lesson ----------------------------------------------
+    def test_598_lesson_plan_frames_bc_laws_and_opens_refusers_beside(self):
+        plan = self.intake.lesson_for_url(self.BC_URL)
+        self.assertTrue(plan["framed"])
+        self.assertFalse(plan["open_beside"])
+        self.assertEqual(len(plan["steps"]), 6)
+        for url in ("https://laws-lois.justice.gc.ca/eng/acts/x", "https://www.canlii.org/en/bc/",
+                    "https://www2.gov.bc.ca/gov/content/x"):
+            plan = self.intake.lesson_for_url(url)
+            self.assertFalse(plan["framed"], url)
+            self.assertTrue(plan["open_beside"], url)
+        with self.assertRaises(ValueError):
+            self.intake.lesson_for_url("http://www.bclaws.gov.bc.ca/x")
+
+    def test_598_exact_paste_passes_through_bc_laws_lookup(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from urllib.parse import urlsplit
+        from unittest import mock
+
+        import uclrcde_source_registry as registry
+
+        responses = {"/civix/document/id/complete/synthetic-index/synthetic-doc-0/xml": (200, b"""
+          <act:act xmlns:act="http://www.gov.bc.ca/2013/legislation/act"
+                   xmlns:bcl="http://www.gov.bc.ca/2013/bclegislation">
+            <act:title>Synthetic Orchard Charter</act:title>
+            <act:content><bcl:section><bcl:num>1</bcl:num>
+              <bcl:text>Store a <bcl:term>lantern</bcl:term> beside the synthetic orchard.</bcl:text>
+            </bcl:section></act:content>
+          </act:act>""", {})}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                status, body, headers = responses.get(urlsplit(self.path).path, (404, b"", {}))
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        seed = Path(__file__).parent / "uclrcde_sources_seed.json"
+        registry.load_seed_sources(self.db, seed, "Example Writer")
+        entry = next(e for e in registry._registry_entries(self.db) if e["source_id"] == "bc-laws")
+        registry.register_source(self.db, {**entry, "base_url": base_url.replace("http:", "https:")}, "Example Writer")
+        now = [1767225600.0]
+        with mock.patch.object(registry, "_VAULTS", set()), mock.patch.object(registry, "_OPENED_REGISTRIES", set()), \
+                mock.patch.object(registry, "_RATE_STATE", {}):
+            result = self.intake.add_law_lesson(
+                self.db, self.CASE, rule_name="Synthetic Orchard Charter", rule_number="1",
+                source_url=self.BC_URL, paste_text=self.RULE_TEXT, paste_date_line="2026-11-29",
+                official_date_line="2026-11-29", fetched_on="2026-12-25", today="2026-12-25",
+                approved_by_person=True, base_url=base_url, clock=lambda: now[0],
+                sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+                document=("synthetic-index", "synthetic-doc-0"), in_force_from="2026-01-01")
+        self.assertEqual(result["status"], "MATCH", result)
+        self.assertEqual(result["date_line"], "2026-11-29")
+        self.assertEqual(result["in_force_dates"]["in_force_from"], "2026-01-01")
+        import uclrcde_oracle as oracle
+
+        self.assertEqual(oracle.latest_bc_law_currency(self.db, result["doc_id"])["current_to"], "2026-11-29")
+
+    def test_598_one_changed_word_is_named(self):
+        doc_id = self.lock_bc()
+        changed = self.RULE_TEXT.replace("lantern", "candle")
+        result = self.finish(doc_id, paste_text=changed)
+        self.assertEqual(result["status"], "MISMATCH")
+        self.assertEqual(result["first_different_word"], "candle")
+        self.assertEqual(result["official_word"], "lantern")
+
+    def test_598_twin_rule_with_same_heading_is_named(self):
+        doc_id = self.lock_bc()
+        twin_text = "Synthetic Orchard Charter\n2\nKeep a lantern beside the synthetic orchard."
+        result = self.finish(doc_id, paste_text=twin_text, heading="Keeping lanterns",
+                             twin={"rule_name": "Made-Up Orchard Act", "rule_number": "2",
+                                   "heading": "Keeping lanterns", "text": twin_text})
+        self.assertEqual(result["status"], "TWIN_RULE")
+        self.assertEqual(result["pasted_rule"]["rule_number"], "2")
+        self.assertEqual(result["wanted_rule"]["rule_number"], "1")
+        self.assertIn("2", result["line"])
+        self.assertIn("1", result["line"])
+
+    def test_598_old_date_line_is_refused_with_current_page(self):
+        doc_id = self.lock_bc()
+        result = self.finish(doc_id, paste_date_line="2025-01-01")
+        self.assertEqual(result["status"], "OLD_DATE_LINE")
+        self.assertEqual(result["current_page"], self.BC_URL)
+        self.assertEqual(result["current_date_line"], "2026-11-29")
+
+    def test_598_no_internet_saves_not_checked_and_never_verifies_itself(self):
+        result = self.intake.add_law_lesson(
+            self.db, self.CASE, rule_name="Made-Up Orchard Act", rule_number="1", source_url=self.BC_URL,
+            paste_text=self.RULE_TEXT, paste_date_line="2026-11-29", official_date_line="2026-11-29",
+            fetched_on="2026-12-25", today="2026-12-25", online=False)
+        self.assertEqual(result["status"], "NOT CHECKED")
+        lessons = self.intake.list_law_lessons(self.db, self.CASE)
+        self.assertEqual([row["status"] for row in lessons], ["NOT CHECKED"])
+        conn = core.open_uclrcde_db(self.db)
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM source_documents").fetchone()[0], 0)
+        finally:
+            conn.close()
+
+    def test_598_ask_a_question_that_quotes_the_saved_rule_and_get_a_packet(self):
+        doc_id = self.lock_bc()
+        self.assertEqual(self.finish(doc_id)["status"], "MATCH")
+        ask = lambda op, **data: ui._workspace({"db_path": self.db}, {"op": op, "case_id": self.CASE, **data})
+        prepared = ask("prepare")
+        self.assertTrue(prepared["ready"], prepared)
+        result = ask("preview", revision=prepared["revision"], question="Where do I store a lantern?",
+                     phrases=["lantern beside the synthetic orchard"])
+        self.assertIn("Store a lantern beside the synthetic orchard.", result["preview"])
+        self.assertEqual(result["passages"][0]["doc_id"], doc_id)
+
+    # -- Part B: papers ----------------------------------------------------
+    def test_598_five_mb_file_comes_back_byte_for_byte(self):
+        data = (b"Made-up paper words from Jane Roe. " * 150000)[:5 * 1024 * 1024]
+        self.assertEqual(len(data), 5 * 1024 * 1024)
+        result = self.intake.add_paper_bytes(self.db, self.CASE, self.workspace, "big letter.txt", data,
+                                             "Jane Roe", "by hand", "2026-12-25T00:00:00+00:00", "big letter")
+        stored = self.workspace / "originals" / result["sha256"]
+        self.assertEqual(stored.read_bytes(), data)
+        self.assertTrue(self.intake.verify_original(self.workspace, result["sha256"]))
+
+    def test_598_changed_original_is_noticed(self):
+        import os
+        import stat as _stat
+
+        result = self.intake.add_paper_bytes(self.db, self.CASE, self.workspace, "note.txt",
+                                             b"Original made-up words.", "", "", "", "note")
+        stored = self.workspace / "originals" / result["sha256"]
+        os.chmod(stored, _stat.S_IRWXU)
+        stored.write_bytes(b"Changed made-up words!")
+        self.assertFalse(self.intake.verify_original(self.workspace, result["sha256"]))
+        self.assertEqual(self.intake.verify_all_originals(self.db, self.CASE, self.workspace)[0]["unchanged"], False)
+
+    def test_598_renamed_program_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.intake.add_paper_bytes(self.db, self.CASE, self.workspace, "letter.txt",
+                                        b"MZ" + b"\x00" * 64, "", "", "", "letter")
+        with self.assertRaises(ValueError):
+            self.intake.add_paper_bytes(self.db, self.CASE, self.workspace, "tool.exe",
+                                        b"plain words", "", "", "", "tool")
+        self.assertEqual(self.intake.paper_counts(self.db, self.CASE)["stored"], 0)
+        self.assertEqual(list((self.workspace / "originals").iterdir()), [])
+
+    def test_598_same_file_twice_one_copy_two_arrival_records(self):
+        data = b"The same made-up letter, twice."
+        first = self.intake.add_paper_bytes(self.db, self.CASE, self.workspace, "letter.txt", data,
+                                            "Jane Roe", "by hand", "2026-12-25T00:00:00+00:00", "letter from the landlord")
+        second = self.intake.add_paper_bytes(self.db, self.CASE, self.workspace, "letter.txt", data,
+                                             "John Doe", "by email", "2026-12-25T01:00:00+00:00", "letter from the landlord")
+        self.assertEqual(second["status"], "DUPLICATE")
+        self.assertEqual(first["paper_id"], second["paper_id"])
+        self.assertEqual(len(list((self.workspace / "originals").iterdir())), 1)
+        counts = self.intake.paper_counts(self.db, self.CASE)
+        self.assertEqual((counts["received"], counts["stored"]), (2, 1))
+        papers = self.intake.list_papers(self.db, self.CASE)
+        self.assertEqual(papers[0]["plain_name"], "Paper 1: letter from the landlord")
+
+    def test_598_word_footnote_and_tracked_deletion_are_found(self):
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        document = (f"<w:document {w}><w:body><w:p><w:r><w:t>Keep the made-up fence.</w:t></w:r>"
+                    f"<w:del><w:r><w:delText>Remove the made-up gate.</w:delText></w:r></w:del></w:p></w:body></w:document>")
+        footnotes = (f"<w:footnotes {w}><w:footnote w:id=\"1\"><w:p><w:r><w:t>A made-up footnote about the fence.</w:t></w:r></w:p>"
+                     f"</w:footnote></w:footnotes>")
+        data = self.docx_bytes(document, {"word/footnotes.xml": footnotes})
+        result = self.intake.add_paper_bytes(self.db, self.CASE, self.workspace, "letter.docx", data,
+                                             "", "", "", "letter")
+        self.assertEqual(result["status"], "READ")
+        conn = core.open_uclrcde_db(self.db)
+        try:
+            text = conn.execute("SELECT raw_text FROM source_documents WHERE doc_id = ?", (result["doc_id"],)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn("[footnote: A made-up footnote about the fence.]", text)
+        self.assertIn("[tracked deletion: Remove the made-up gate.]", text)
+
+    def test_598_pdf_says_not_read_yet_then_typed_words_are_locked(self):
+        result = self.intake.add_paper_bytes(self.db, self.CASE, self.workspace, "order.pdf",
+                                             b"%PDF-1.4 made-up order bytes", "", "", "", "court order")
+        self.assertEqual(result["status"], "NOT_READ")
+        self.assertIn("Not read yet", result["line"])
+        self.assertEqual(self.intake.paper_counts(self.db, self.CASE)["not_read_yet"], 1)
+        typed = self.intake.add_typed_words(self.db, self.CASE, result["paper_id"],
+                                            "The made-up order says file by Friday.", 2)
+        self.assertEqual(typed["status"], "READ")
+        self.assertEqual(self.intake.paper_counts(self.db, self.CASE)["not_read_yet"], 0)
+        with self.assertRaises(ValueError):
+            self.intake.add_typed_words(self.db, self.CASE, result["paper_id"], "words", 0)
+
+    def test_598_archive_inside_archive_and_huge_word_unpack_are_refused(self):
+        import io as _io
+        import zipfile as _zip
+
+        buffer = _io.BytesIO()
+        with _zip.ZipFile(buffer, "w") as archive:
+            archive.writestr("inner.zip", b"PK\x03\x04 made-up inner archive")
+        with self.assertRaises(ValueError):
+            self.intake.add_paper_bytes(self.db, self.CASE, self.workspace, "papers.zip", buffer.getvalue(),
+                                        "", "", "", "papers")
+        big = self.docx_bytes("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>",
+                              {"word/big.bin": b"\x00" * 0})
+        # A deflated run of zeros unpacks far past 100 MB while staying small on the wire.
+        buffer = _io.BytesIO()
+        with _zip.ZipFile(buffer, "w", compression=_zip.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>")
+            archive.writestr("word/media.bin", b"\x00" * (101 * 1024 * 1024))
+        del big
+        with self.assertRaises(ValueError):
+            self.intake.add_paper_bytes(self.db, self.CASE, self.workspace, "huge.docx", buffer.getvalue(),
+                                        "", "", "", "huge")
+
+    def test_598_email_attachment_becomes_its_own_linked_paper(self):
+        from email.message import EmailMessage
+
+        message = EmailMessage()
+        message["From"] = "person@example.com"
+        message["To"] = "person@example.com"
+        message["Subject"] = "Made-up letter"
+        message.set_content("See the attached made-up letter.")
+        message.add_attachment(b"The attached made-up words.", maintype="text", subtype="plain", filename="attached.txt")
+        result = self.intake.add_paper_bytes(self.db, self.CASE, self.workspace, "message.eml",
+                                             message.as_bytes(), "", "", "", "email from the landlord")
+        self.assertEqual(result["status"], "READ")
+        self.assertEqual(len(result["attachments"]), 1)
+        papers = self.intake.list_papers(self.db, self.CASE)
+        attached = [p for p in papers if p["message_paper_id"] == result["paper_id"]]
+        self.assertEqual(len(attached), 1)
+        self.assertTrue(attached[0]["plain_name"].startswith("Paper 2: "))
+
+    def test_598_upload_address_streams_a_file_over_the_normal_door_cap(self):
+        config = {"db_path": self.db, "ui_dir": str(UI_FOLDER), "port": PORT, "workspace_dir": str(self.workspace)}
+        data = (b"Uploaded made-up words. " * 5000)
+        self.assertGreater(len(data), ui.MAX_BODY_BYTES)
+        request = {"method": "POST", "path": "/api/legal/app/upload", "body": data, "client_ip": "127.0.0.1",
+                   "headers": {"Host": f"127.0.0.1:{PORT}", "X-Case-Id": self.CASE,
+                               "X-File-Name": "upload.txt", "X-Plain-Title": "uploaded letter"}}
+        reply = ui.handle_legal_request(config, request)
+        self.assertEqual(reply["http_status"], 200, reply)
+        result = json.loads(reply["body"])
+        self.assertEqual(result["counts"]["stored"], 1)
+        stored = self.workspace / "originals" / result["sha256"]
+        self.assertEqual(stored.read_bytes(), data)
+        refused = ui.handle_legal_request(config, {**request, "headers": {**request["headers"], "Host": "example.com"}})
+        self.assertEqual(refused["http_status"], 403)
+        refused = ui.handle_legal_request(config, {**request, "method": "GET"})
+        self.assertEqual(refused["http_status"], 405)
+
+    def test_598_collect_page_has_the_lesson_and_paper_controls(self):
+        page = (UI_FOLDER / "app2.html").read_text(encoding="utf-8")
+        for needle in ('id="lesson-frame"', 'id="lesson-paste"', 'id="paper-file"', 'id="paper-add"',
+                       "Add a paper", 'id="paper-paste"'):
+            self.assertIn(needle, page)
+        script = (UI_FOLDER / "app2.js").read_text(encoding="utf-8")
+        for needle in ("law_lesson_plan", "law_lesson", "add_paper_text", "/api/legal/app/upload"):
+            self.assertIn(needle, script)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
