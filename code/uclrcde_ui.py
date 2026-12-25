@@ -1257,3 +1257,25 @@ def _workspace(config: dict, data: dict) -> dict:
         import uclrcde_courts as courts
         return {"cards": courts.load_verified_bc_court_ai_cards(config["db_path"])}
     return _B22_PREV_WORKSPACE(config, data)
+
+# ---------------------------------------------------------------- B22 gate (apccs #591)
+# The Ask tab's Check button goes through the fail-closed quality gate: the
+# O3-connected gate in uclrcde_quality_gate, never the old check alone.
+
+_B22G_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B22 gate layer: op gate_check rebuilds the preview, then runs the
+    quality gate on the two pasted answers. Other ops are unchanged."""
+    if data.get("op") != "gate_check":
+        return _B22G_PREV_WORKSPACE(config, data)
+    preview = _B22G_PREV_WORKSPACE(config, {**data, "op": "preview"})
+    if not preview.get("preview"):
+        raise ValueError(preview.get("reason") or preview.get("status") or "Preview the packet first.")
+    import uclrcde_quality_gate as gate
+
+    packet = {"passages": preview["passages"], "package_text": preview["preview"]}
+    answers = [data.get("reply") or "", data.get("reply2") or ""]
+    result = gate.gate_answer(config["db_path"], packet, answers, data.get("on_date") or None)
+    return {"gate": result, "passages": preview["passages"]}
