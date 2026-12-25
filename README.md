@@ -43,6 +43,7 @@ Everything it produces is procedural legal information, not legal advice.
 
    ```sh
    pkg install python git
+   pkg install sqlcipher && pip install sqlcipher3
    git clone https://github.com/someonee12345678-hue/uclrcde.git
    cd uclrcde
    python3 code/uclrcde_start.py
