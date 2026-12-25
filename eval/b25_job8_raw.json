@@ -1,0 +1,421 @@
+{
+  "idea": 1,
+  "data": "MADE-UP",
+  "ai_used": false,
+  "n_questions": 24,
+  "arm_a": {
+    "name": "exact-phrase (today)",
+    "correct": 0,
+    "tokens": 0,
+    "seconds": 0.036
+  },
+  "arm_b": {
+    "name": "passage",
+    "correct": 22,
+    "tokens": 0,
+    "seconds": 0.058
+  },
+  "comparison": {
+    "metric": "accuracy",
+    "paired_n": 24,
+    "arm_a": "exact-phrase (today)",
+    "arm_b": "passage",
+    "rate_a": 1.0,
+    "rate_b": 0.0833,
+    "difference_pp": 91.67,
+    "mcnemar": {
+      "b": 22,
+      "c": 0,
+      "n_discordant": 22,
+      "p_value": 4.76837158203125e-07
+    },
+    "min_useful_pp": 2.0,
+    "verdict": "IMPROVEMENT"
+  },
+  "raw": [
+    {
+      "iid": "J8-Q01",
+      "question": "Where do I renew my stall licence?",
+      "phrase": "renew my stall licence",
+      "expected_doc": "J8-DOC-1",
+      "expected_section": "1",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-1",
+        "section": "1",
+        "pinpoint": "J8-DOC-1 section 1",
+        "text": "Rule 1. Stall licences are renewed at the market office each spring.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q02",
+      "question": "When does my stall licence expire?",
+      "phrase": "stall licence expire",
+      "expected_doc": "J8-DOC-1",
+      "expected_section": "3",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-1",
+        "section": "3",
+        "pinpoint": "J8-DOC-1 section 3",
+        "text": "Rule 3. A stall licence expires on the last day of April each year.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q03",
+      "question": "How much is a weekend stall for one day?",
+      "phrase": "weekend stall one day",
+      "expected_doc": "J8-DOC-1",
+      "expected_section": "5",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-1",
+        "section": "5",
+        "pinpoint": "J8-DOC-1 section 5",
+        "text": "Rule 5. The fee for a weekend stall is eighteen dollars a day.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q04",
+      "question": "Can my brother run my stall for me?",
+      "phrase": "brother run my stall",
+      "expected_doc": "J8-DOC-1",
+      "expected_section": "7",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-1",
+        "section": "7",
+        "pinpoint": "J8-DOC-1 section 7",
+        "text": "Rule 7. A stall holder may lend the stall to a family member only with written permission from the market office.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q05",
+      "question": "How long do I have to clear my stall after closing?",
+      "phrase": "clear my stall after closing",
+      "expected_doc": "J8-DOC-1",
+      "expected_section": "9",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-1",
+        "section": "9",
+        "pinpoint": "J8-DOC-1 section 9",
+        "text": "Rule 9. Stalls must be cleared and swept within one hour of the closing bell.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q06",
+      "question": "What does a replacement licence card cost?",
+      "phrase": "replacement licence card cost",
+      "expected_doc": "J8-DOC-1",
+      "expected_section": "11",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-1",
+        "section": "11",
+        "pinpoint": "J8-DOC-1 section 11",
+        "text": "Rule 11. A lost licence card is replaced at the market office for three dollars.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q07",
+      "question": "Where do I get a library card?",
+      "phrase": "get a library card",
+      "expected_doc": "J8-DOC-2",
+      "expected_section": "1",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-2",
+        "section": "1",
+        "pinpoint": "J8-DOC-2 section 1",
+        "text": "Rule 1. Library cards are issued at the front desk on the ground floor.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q08",
+      "question": "How long can I keep a borrowed book?",
+      "phrase": "keep a borrowed book",
+      "expected_doc": "J8-DOC-2",
+      "expected_section": "3",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-2",
+        "section": "7",
+        "pinpoint": "J8-DOC-2 section 7",
+        "text": "Rule 7. Children under twelve may borrow up to four picture books at one time.\n"
+      },
+      "arm_b_correct": false
+    },
+    {
+      "iid": "J8-Q09",
+      "question": "What is the fine for a late DVD?",
+      "phrase": "late DVD fine per day",
+      "expected_doc": "J8-DOC-2",
+      "expected_section": "5",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-2",
+        "section": "5",
+        "pinpoint": "J8-DOC-2 section 5",
+        "text": "Rule 5. The fine for a late DVD is one dollar for each day it is late.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q10",
+      "question": "How many picture books can my child borrow?",
+      "phrase": "picture books can my child borrow",
+      "expected_doc": "J8-DOC-2",
+      "expected_section": "7",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-2",
+        "section": "7",
+        "pinpoint": "J8-DOC-2 section 7",
+        "text": "Rule 7. Children under twelve may borrow up to four picture books at one time.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q11",
+      "question": "How long will the library hold my reserved book?",
+      "phrase": "hold my reserved book",
+      "expected_doc": "J8-DOC-2",
+      "expected_section": "9",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-2",
+        "section": "9",
+        "pinpoint": "J8-DOC-2 section 9",
+        "text": "Rule 9. A reserved book is held at the front desk for five days.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q12",
+      "question": "How far ahead can I book a study room?",
+      "phrase": "book a study room ahead",
+      "expected_doc": "J8-DOC-2",
+      "expected_section": "11",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-2",
+        "section": "11",
+        "pinpoint": "J8-DOC-2 section 11",
+        "text": "Rule 11. Study rooms are booked in person at the front desk, up to a week ahead.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q13",
+      "question": "Where are the snow route signs?",
+      "phrase": "snow route signs posted",
+      "expected_doc": "J8-DOC-3",
+      "expected_section": "1",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-3",
+        "section": "11",
+        "pinpoint": "J8-DOC-3 section 11",
+        "text": "Rule 11. A snow route ticket costs forty-five dollars if paid within fourteen days.\n"
+      },
+      "arm_b_correct": false
+    },
+    {
+      "iid": "J8-Q14",
+      "question": "By what time must cars be off the street when the snow route is declared?",
+      "phrase": "cars off the street by",
+      "expected_doc": "J8-DOC-3",
+      "expected_section": "3",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-3",
+        "section": "3",
+        "pinpoint": "J8-DOC-3 section 3",
+        "text": "Rule 3. When the snow route is declared, cars must be off the street by ten in the evening.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q15",
+      "question": "Where is a towed car taken?",
+      "phrase": "towed car taken to",
+      "expected_doc": "J8-DOC-3",
+      "expected_section": "5",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-3",
+        "section": "5",
+        "pinpoint": "J8-DOC-3 section 5",
+        "text": "Rule 5. A car left on a snow route overnight may be towed to the works yard on Pine Street.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q16",
+      "question": "Where can I park free if I have no driveway?",
+      "phrase": "park free no driveway",
+      "expected_doc": "J8-DOC-3",
+      "expected_section": "7",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-3",
+        "section": "7",
+        "pinpoint": "J8-DOC-3 section 7",
+        "text": "Rule 7. Residents with no driveway may park free at the community hall lot during a snow route.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q17",
+      "question": "How do I know the snow route has ended?",
+      "phrase": "snow route has ended",
+      "expected_doc": "J8-DOC-3",
+      "expected_section": "9",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-3",
+        "section": "9",
+        "pinpoint": "J8-DOC-3 section 9",
+        "text": "Rule 9. The snow route ends when the ploughs have passed twice and the office posts the all-clear.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q18",
+      "question": "How much is a snow route ticket paid early?",
+      "phrase": "snow route ticket paid early",
+      "expected_doc": "J8-DOC-3",
+      "expected_section": "11",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-3",
+        "section": "11",
+        "pinpoint": "J8-DOC-3 section 11",
+        "text": "Rule 11. A snow route ticket costs forty-five dollars if paid within fourteen days.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q19",
+      "question": "Where do I buy a campground permit?",
+      "phrase": "buy a campground permit",
+      "expected_doc": "J8-DOC-4",
+      "expected_section": "1",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-4",
+        "section": "1",
+        "pinpoint": "J8-DOC-4 section 1",
+        "text": "Rule 1. Campground permits are sold at the island ferry dock office.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q20",
+      "question": "How many nights in a row can I stay at a tent site?",
+      "phrase": "nights in a row tent site",
+      "expected_doc": "J8-DOC-4",
+      "expected_section": "3",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-4",
+        "section": "3",
+        "pinpoint": "J8-DOC-4 section 3",
+        "text": "Rule 3. A tent site may be kept for at most ten nights in a row.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q21",
+      "question": "Where can I light a fire at my site?",
+      "phrase": "light a fire at my site",
+      "expected_doc": "J8-DOC-4",
+      "expected_section": "5",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-4",
+        "section": "5",
+        "pinpoint": "J8-DOC-4 section 5",
+        "text": "Rule 5. Fires are allowed only inside the stone fire rings at each site.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q22",
+      "question": "When do quiet hours start?",
+      "phrase": "quiet hours start at",
+      "expected_doc": "J8-DOC-4",
+      "expected_section": "7",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-4",
+        "section": "7",
+        "pinpoint": "J8-DOC-4 section 7",
+        "text": "Rule 7. Quiet hours begin at ten in the evening and end at seven in the morning.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q23",
+      "question": "Can I get money back if I leave early?",
+      "phrase": "money back leave early",
+      "expected_doc": "J8-DOC-4",
+      "expected_section": "9",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-4",
+        "section": "9",
+        "pinpoint": "J8-DOC-4 section 9",
+        "text": "Rule 9. A camper who leaves early is refunded half the remaining nights if they tell the dock office two days ahead.\n"
+      },
+      "arm_b_correct": true
+    },
+    {
+      "iid": "J8-Q24",
+      "question": "How long can my dog's lead be?",
+      "phrase": "dog lead how long",
+      "expected_doc": "J8-DOC-4",
+      "expected_section": "11",
+      "arm_a_hits": [],
+      "arm_a_correct": false,
+      "arm_b_top": {
+        "doc_id": "J8-DOC-4",
+        "section": "11",
+        "pinpoint": "J8-DOC-4 section 11",
+        "text": "Rule 11. Dogs must be kept on a lead no longer than two metres anywhere in the campground.\n"
+      },
+      "arm_b_correct": true
+    }
+  ]
+}
