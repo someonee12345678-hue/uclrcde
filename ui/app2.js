@@ -14,7 +14,7 @@
     if (!response.ok) throw Error(result.reason || "Request refused");
     return result;
   };
-  const workspace = (op, data = {}) => api("app/workspace", {op, case_id:el("matter").value, ...data});
+  const workspace = (op, data = {}) => api("app/workspace", {op, ...(window.__uclrcdePerson ? {person: window.__uclrcdePerson} : {}), case_id:el("matter").value, ...data});
   const STATUSES = ["STATED BY YOU", "VERIFIED", "NEEDS VALIDATION", "CAN'T ANSWER", "NOT CHECKED", "NOT RECORDED", "SUPERSEDED"];
   function badge(text) {
     const found = STATUSES.find(s => String(text).toUpperCase().includes(s));
@@ -412,7 +412,7 @@
     if (!response.ok) throw Error(result.reason || "Request refused");
     return result;
   };
-  const workspace = (op, data = {}) => api("app/workspace", {op, case_id: el("matter").value, ...data});
+  const workspace = (op, data = {}) => api("app/workspace", {op, ...(window.__uclrcdePerson ? {person: window.__uclrcdePerson} : {}), case_id: el("matter").value, ...data});
   const say = (id, text) => { el(id).textContent = text; };
 
   // --- the lesson: one tap per step, in order
@@ -597,7 +597,7 @@
     if (!response.ok) throw Error(result.reason || "Request refused");
     return result;
   };
-  const workspace = (op, data = {}) => api("app/workspace", {op, case_id: el("matter").value, ...data});
+  const workspace = (op, data = {}) => api("app/workspace", {op, ...(window.__uclrcdePerson ? {person: window.__uclrcdePerson} : {}), case_id: el("matter").value, ...data});
   const field = (label, input) => { const wrap = node("label", label); wrap.append(input); return wrap; };
   const text = (id, label) => { const input = node("input"); input.id = id; input.setAttribute("aria-label", label); return input; };
 
@@ -714,4 +714,280 @@
       say(lines);
     } catch (error) { say([error.message]); }
   });
+})();
+
+// B25 job 5b (apccs #601): the rest of the table — law currency, deadline
+// rules, fact conflicts, privacy before copying, the case spine, loading a
+// court route, the backup check and the case owner record.
+(() => {
+  const el = id => document.getElementById(id);
+  const node = (tag, text = "") => { const item = document.createElement(tag); item.textContent = text; return item; };
+  const api = async (path, data) => {
+    const response = await fetch("/api/legal/" + path, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)});
+    const result = await response.json();
+    if (!response.ok) throw Error(result.reason || "Request refused");
+    return result;
+  };
+  const workspace = (op, data = {}) => api("app/workspace",
+    {op, case_id: el("matter").value, ...(window.__uclrcdePerson ? {person: window.__uclrcdePerson} : {}), ...data});
+  const field = (label, input) => { const wrap = node("label", label); wrap.append(input); return wrap; };
+  const textIn = label => { const input = node("input"); input.setAttribute("aria-label", label); return input; };
+  const areaIn = label => { const input = node("textarea"); input.setAttribute("aria-label", label); return input; };
+  const say = (out, lines) => out.replaceChildren(...lines.map(line => node("p", line)));
+
+  // --- who is asking (row 1b) + the owner record, in Tools
+  const tools = el("Tools");
+  const ownerPanel = node("div");
+  const personName = textIn("Your name");
+  const useName = node("button", "Use this name on this device");
+  const ownerGo = node("button", "Record me as this case's owner");
+  const grantPerson = textIn("Person to give a role to");
+  const grantRole = node("select"); grantRole.setAttribute("aria-label", "Role");
+  for (const role of ["READER", "EDITOR", "OWNER", "NONE"]) { const o = node("option", role); o.value = role; grantRole.append(o); }
+  const grantGo = node("button", "Give that role (owners only)");
+  const viewTable = textIn("Table to look at"); viewTable.value = "source_documents";
+  const viewCols = textIn("Columns, comma separated"); viewCols.value = "doc_id, title";
+  const viewGo = node("button", "Look (read-only view)");
+  const ownerOut = node("div"); ownerOut.setAttribute("role", "status");
+  ownerPanel.append(node("h2", "Who may see this case"), field("Your name", personName), useName, ownerGo,
+    field("Person to give a role to", grantPerson), field("Role", grantRole), grantGo,
+    field("Table to look at", viewTable), field("Columns, comma separated", viewCols), viewGo, ownerOut);
+  tools.append(ownerPanel);
+  useName.addEventListener("click", () => { window.__uclrcdePerson = personName.value; say(ownerOut, ["Doors will now say you are " + personName.value + "."]); });
+  ownerGo.addEventListener("click", async () => {
+    try { const r = await workspace("case_owner", {person: personName.value});
+      window.__uclrcdePerson = personName.value;
+      say(ownerOut, ["Recorded: " + r.person + " is the owner of this case."]);
+    } catch (e) { say(ownerOut, [e.message]); }
+  });
+  grantGo.addEventListener("click", async () => {
+    try { const r = await workspace("case_grant", {person: grantPerson.value, role: grantRole.value,
+        granted_by: window.__uclrcdePerson || personName.value});
+      say(ownerOut, ["Roles now: " + JSON.stringify(r.roles)]);
+    } catch (e) { say(ownerOut, [e.message]); }
+  });
+  viewGo.addEventListener("click", async () => {
+    try { const r = await workspace("case_view", {person: window.__uclrcdePerson || personName.value,
+        query: {table: viewTable.value, columns: viewCols.value.split(",").map(s => s.trim()).filter(Boolean), where: {}, limit: 50}});
+      say(ownerOut, r.rows.map(row => JSON.stringify(row)));
+    } catch (e) { say(ownerOut, [e.message]); }
+  });
+
+  // --- law currency (row 13d), in Tools
+  const lawPanel = node("div");
+  const lawDoc = textIn("The law's document ID");
+  const lawGo = node("button", "How current is this law?");
+  const lawOut = node("div"); lawOut.setAttribute("role", "status");
+  lawPanel.append(node("h2", "Law currency"), field("The law's document ID", lawDoc), lawGo, lawOut);
+  tools.append(lawPanel);
+  lawGo.addEventListener("click", async () => {
+    try { const r = await workspace("law_currency", {doc_id: lawDoc.value}); say(lawOut, [r.line]);
+    } catch (e) { say(lawOut, [e.message]); }
+  });
+
+  // --- deadline rules (row 2a), in Tools
+  const dlPanel = node("div");
+  const dlId = textIn("Deadline ID"); const dlKind = textIn("Kind: reply, appeal, limitation or service");
+  const dlForum = textIn("Forum"); const dlCite = textIn("Rule citation");
+  const dlDoc = textIn("Document ID the rule is quoted from"); const dlQuote = areaIn("Exact quote from that document");
+  const dlTrigger = textIn("What starts the count"); const dlDays = textIn("Number of days");
+  const dlBy = textIn("Written by"); const dlRecord = node("button", "Record a deadline rule");
+  const dlSignName = textIn("Lawyer's name, to sign"); const dlSign = node("button", "Record a lawyer's signature");
+  const dlList = node("button", "List deadline rules");
+  const dlOut = node("div"); dlOut.setAttribute("role", "status");
+  dlPanel.append(node("h2", "Deadline rules"), field("Deadline ID", dlId), field("Kind", dlKind),
+    field("Forum", dlForum), field("Rule citation", dlCite), field("Document ID", dlDoc),
+    field("Exact quote", dlQuote), field("Trigger", dlTrigger), field("Days", dlDays),
+    field("Written by", dlBy), dlRecord, field("Lawyer's name, to sign", dlSignName), dlSign, dlList, dlOut,
+    node("p", "Every deadline rule says NOT CHECKED until a lawyer's signature is recorded for it."));
+  tools.append(dlPanel);
+  dlRecord.addEventListener("click", async () => {
+    try { const r = await workspace("deadline_rule_record", {written_by: dlBy.value, entry: {
+        deadline_id: dlId.value, kind: dlKind.value, forum: dlForum.value, rule_citation: dlCite.value,
+        doc_id: dlDoc.value, quote: dlQuote.value, trigger: dlTrigger.value,
+        period_value: Number(dlDays.value), period_unit: "days", counting_method: "calendar"}});
+      say(dlOut, ["Recorded as " + r.status + " (version " + r.version + ")."]);
+    } catch (e) { say(dlOut, [e.message]); }
+  });
+  dlSign.addEventListener("click", async () => {
+    try { const r = await workspace("deadline_rule_sign", {deadline_id: dlId.value, version: 1,
+        signed_by: {role: "lawyer", name: dlSignName.value}, signed_on: new Date().toISOString().slice(0, 10)});
+      say(dlOut, ["Signature: " + r.status + "."]);
+    } catch (e) { say(dlOut, [e.message]); }
+  });
+  dlList.addEventListener("click", async () => {
+    try { const r = await workspace("deadline_rules");
+      say(dlOut, r.rules.map(rule => rule.deadline_id + " v" + rule.version + ": " + rule.status));
+    } catch (e) { say(dlOut, [e.message]); }
+  });
+
+  // --- backup check (row 24b), in Tools
+  const bkPanel = node("div");
+  const bkPlace = textIn("Backup place name"); bkPlace.value = "phone";
+  const bkFolder = textIn("Folder the copy is in");
+  const bkManifest = textIn("Manifest number from recording a copy");
+  const bkRecord = node("button", "Record this folder as a copy");
+  const bkTest = node("button", "Test my backup");
+  const bkOut = node("div"); bkOut.setAttribute("role", "status");
+  const bkSettings = () => JSON.stringify({places: [{place: "phone", kind: "device", label: "This phone"},
+    {place: "usb", kind: "removable", label: "USB stick"}], copies_wanted: 2});
+  bkPanel.append(node("h2", "Backup"), field("Place", bkPlace), field("Folder", bkFolder),
+    field("Manifest number", bkManifest), bkRecord, bkTest, bkOut,
+    node("p", "The one-tap Test my backup button goes live with job 6. The check is wired now and runs from here."));
+  tools.append(bkPanel);
+  bkRecord.addEventListener("click", async () => {
+    try { const r = await workspace("backup_record", {place: bkPlace.value, folder: bkFolder.value, settings_json: bkSettings()});
+      bkManifest.value = String(r.manifest_id);
+      say(bkOut, ["Recorded manifest " + r.manifest_id + " (" + r.file_count + " files)."]);
+    } catch (e) { say(bkOut, [e.message]); }
+  });
+  bkTest.addEventListener("click", async () => {
+    try { const r = await workspace("backup_test", {manifest_id: Number(bkManifest.value), place: bkPlace.value,
+        copy_folder: bkFolder.value, settings_json: bkSettings()});
+      say(bkOut, ["Backup test: " + r.result + ". " + r.button_note]);
+    } catch (e) { say(bkOut, [e.message]); }
+  });
+
+  // --- conflicts (row 16a) and the spine (row 22a), in Prepare
+  const prepare = el("Prepare");
+  const cfPanel = node("div");
+  const cfQuestions = areaIn("Questions for the fact intake, one per line");
+  const cfStart = node("button", "Start the fact intake");
+  const cfText = areaIn("A fact, in your own words"); const cfDate = textIn("Its date, like 2026-11-03, or blank");
+  const cfAdd = node("button", "Add this fact and check it against the earlier ones");
+  const cfList = node("button", "List conflicts");
+  const cfOut = node("div"); cfOut.setAttribute("role", "status");
+  let intakeId = null;
+  cfPanel.append(node("h2", "Fact conflicts"), field("Questions, one per line", cfQuestions), cfStart,
+    field("A fact", cfText), field("Its date", cfDate), cfAdd, cfList, cfOut,
+    node("p", "The same words with a different date, number or amount are a CONFLICT, never the same fact. " +
+      "Both sides are shown; you mark each one. Nothing is merged and no winner is picked. " +
+      "A conflict nobody has looked at keeps Ready to ask off."));
+  prepare.append(cfPanel);
+  const showConflicts = conflicts => {
+    cfOut.replaceChildren();
+    for (const conflict of conflicts) {
+      cfOut.append(node("p", conflict.kind + ": \"" + conflict.side_a.text + "\" (" + (conflict.side_a.source_ref || "no source") +
+        ") against \"" + conflict.side_b.text + "\" (" + (conflict.side_b.source_ref || "no source") + ")" +
+        (conflict.mark ? " — marked " + conflict.mark : " — not looked at yet")));
+      if (!conflict.mark) for (const mark of ["explained", "disputed", "misread", "still_open"]) {
+        const button = node("button", "Mark " + mark);
+        button.addEventListener("click", async () => {
+          try { await workspace("conflict_mark", {conflict_id: conflict.conflict_id, mark, marked_by: window.__uclrcdePerson || "person"});
+            cfList.click();
+          } catch (e) { cfOut.append(node("p", e.message)); }
+        });
+        cfOut.append(button);
+      }
+    }
+    if (!conflicts.length) cfOut.append(node("p", "No conflicts recorded."));
+  };
+  cfStart.addEventListener("click", async () => {
+    try { const r = await workspace("conflict_start", {questions: cfQuestions.value.split("\n").filter(Boolean)});
+      intakeId = r.intake_id; say(cfOut, ["Intake " + intakeId + " started."]);
+    } catch (e) { say(cfOut, [e.message]); }
+  });
+  cfAdd.addEventListener("click", async () => {
+    try { const r = await workspace("conflict_add_fact", {intake_id: intakeId, fact: {
+        text: cfText.value, event_date: cfDate.value, date_certainty: cfDate.value ? "exact" : "unknown",
+        source_ref: "", parties: ["applicant"]}});
+      say(cfOut, ["Fact " + r.fact_id + " added."].concat(r.flags.map(f => f.kind + " against fact " + f.other_fact_id)));
+    } catch (e) { say(cfOut, [e.message]); }
+  });
+  cfList.addEventListener("click", async () => {
+    try { const r = await workspace("conflict_list", {intake_id: intakeId}); showConflicts(r.conflicts);
+    } catch (e) { say(cfOut, [e.message]); }
+  });
+
+  const spPanel = node("div");
+  const spThread = textIn("Thread ID, like TH-01"); const spTitle = textIn("Thread title");
+  const spAddThread = node("button", "Add a thread");
+  const spDate = textIn("Event date, like 2026-11-03"); const spRef = textIn("Source: document ID and pinpoint");
+  const spQuote = areaIn("Exact quote from that document"); const spWhy = textIn("Why it matters, one line");
+  const spAddRow = node("button", "Add a timeline row");
+  const spView = node("button", "Show this thread's timeline");
+  const spSummary = areaIn("A summary: end every sentence with [THREAD TH-01 ROW T-0001]");
+  const spCheck = node("button", "Check this summary");
+  const spOut = node("div"); spOut.setAttribute("role", "status");
+  spPanel.append(node("h2", "Case timeline"), field("Thread ID", spThread), field("Thread title", spTitle), spAddThread,
+    field("Event date", spDate), field("Source", spRef), field("Exact quote", spQuote), field("Why it matters", spWhy),
+    spAddRow, spView, field("Summary", spSummary), spCheck, spOut,
+    node("p", "Every timeline row carries its quote. A summary sentence with no row behind it is refused."));
+  prepare.append(spPanel);
+  spAddThread.addEventListener("click", async () => {
+    try { await workspace("spine_add_thread", {thread_id: spThread.value, kind: "issue", title: spTitle.value});
+      say(spOut, ["Thread added."]);
+    } catch (e) { say(spOut, [e.message]); }
+  });
+  spAddRow.addEventListener("click", async () => {
+    try { const r = await workspace("spine_add_row", {row: {event_date: spDate.value, date_certainty: "exact",
+        doc_date: spDate.value, source_ref: spRef.value, verbatim_quote: spQuote.value, doc_type: "email",
+        parties: ["respondent"], threads: [spThread.value], significance: spWhy.value, links: []}});
+      say(spOut, ["Row " + r.row_id + " added."]);
+    } catch (e) { say(spOut, [e.message]); }
+  });
+  spView.addEventListener("click", async () => {
+    try { const r = await workspace("spine_thread", {thread_id: spThread.value});
+      say(spOut, r.rows.map(row => row.event_date + " — " + row.significance + " — \"" + (row.verbatim_quote || "") + "\""));
+    } catch (e) { say(spOut, [e.message]); }
+  });
+  spCheck.addEventListener("click", async () => {
+    try { const r = await workspace("spine_summary_check", {summary: spSummary.value});
+      say(spOut, [r.status].concat(r.reasons.map(reason => reason.kind + ": " + reason.text)));
+    } catch (e) { say(spOut, [e.message]); }
+  });
+
+  // --- load a court route (row 23c), in Steps
+  const rtPanel = node("div");
+  const rtMap = areaIn("The route file: procedure map JSON");
+  const rtNotes = areaIn("The route notes JSON");
+  const rtDeadlines = areaIn("Deadline rules JSON: a list of {entry, written_by}, or blank");
+  const rtLoad = node("button", "Load a court route");
+  const rtOut = node("div"); rtOut.setAttribute("role", "status");
+  rtPanel.append(node("h2", "Load a court route"), field("Procedure map JSON", rtMap),
+    field("Route notes JSON", rtNotes), field("Deadline rules JSON", rtDeadlines), rtLoad, rtOut,
+    node("p", "One file with the steps, the notes, the forms and the deadline rules. " +
+      "Everything loaded this way is NOT CHECKED until a lawyer signs it."));
+  el("Steps").append(rtPanel);
+  rtLoad.addEventListener("click", async () => {
+    try { const r = await workspace("route_load", {map_json: rtMap.value,
+        notes_json: rtNotes.value || null, deadline_rules: rtDeadlines.value ? JSON.parse(rtDeadlines.value) : []});
+      say(rtOut, [r.line, "Map " + r.map.map_id + " version " + r.map.version + ": " + r.map.status + "."]);
+    } catch (e) { say(rtOut, [e.message]); }
+  });
+
+  // --- privacy before Copy for manual sending (rows 20b/20c), in Ask
+  const packetBox = el("packet");
+  if (packetBox) {
+    const pvPanel = node("div");
+    const pvBy = textIn("Your name, to release the copy");
+    const pvCheck = node("button", "Check for private details first");
+    const pvCopy = node("button", "I looked — copy as it is");
+    const pvRedact = node("button", "Copy with private parts taken out");
+    const pvOut = node("div"); pvOut.setAttribute("role", "status");
+    const pvRedacted = areaIn("The redacted copy");
+    let requestId = null;
+    pvPanel.append(node("h2", "Before this leaves"), field("Your name", pvBy), pvCheck, pvCopy, pvRedact, pvOut,
+      field("The redacted copy", pvRedacted));
+    packetBox.append(pvPanel);
+    const packetText = () => el("exact").textContent;
+    pvCheck.addEventListener("click", async () => {
+      try { const r = await workspace("privacy_check", {text: packetText()});
+        requestId = r.request_id; say(pvOut, [r.line]);
+      } catch (e) { say(pvOut, [e.message]); }
+    });
+    pvCopy.addEventListener("click", async () => {
+      try { const r = await workspace("privacy_release", {request_id: requestId, text: packetText(),
+          reviewed_by: pvBy.value, accept_findings: true});
+        say(pvOut, [r.allowed ? "Released by " + r.reviewed_by + ". Use the Copy button above." :
+          "Not released: " + r.reason]);
+      } catch (e) { say(pvOut, [e.message]); }
+    });
+    pvRedact.addEventListener("click", async () => {
+      try { const r = await workspace("privacy_redact", {text: packetText()});
+        pvRedacted.value = r.text; say(pvOut, ["Private parts taken out: " + JSON.stringify(r.replaced)]);
+      } catch (e) { say(pvOut, [e.message]); }
+    });
+  }
 })();

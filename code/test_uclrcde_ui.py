@@ -933,5 +933,296 @@ class UclrcdeBatchB25ConnectATests(unittest.TestCase):
 
 
 
+class UclrcdeBatchB25ConnectBTests(unittest.TestCase):
+    """B25 job 5b (apccs #601): currency, deadline rules, conflicts, privacy,
+    the spine, court routes, the backup check, the owner gate and the
+    court-day load. Made-up data only."""
+
+    CASE = "MATTER-SYNTH-0001"
+    OTHER = "MATTER-SYNTH-0002"
+    AT = "2026-12-25T09:00:00-08:00"
+    AT2 = "2026-12-25T10:00:00-08:00"
+    RULE_TEXT = "A defendant must file a reply within 14 days after being served."
+    CARD = {"doc_type": "letter", "court": "Made-Up Registry", "jurisdiction": "BC",
+            "author_or_deponent": "Jane Roe", "date_received": "2026-01-05", "source": "me",
+            "text_status": "typed", "pages": 1}
+
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: B25 connect B -> conflicts first, owners asked, nothing unchecked hidden", flush=True)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="uclrcde_b25_5b_")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.db = str(self.root / "synthetic.db")
+        self.config = {"db_path": self.db, "ui_dir": str(Path(__file__).resolve().parents[1] / "ui"),
+                       "port": PORT, "workspace_dir": str(self.root / "workspace")}
+        core.init_uclrcde_db_and_register_matter(self.db, self.CASE, "Made-up orchard case", "BC", "Small Claims", "APPLICANT")
+        core.init_uclrcde_db_and_register_matter(self.db, self.OTHER, "Made-up other case", "BC", "Small Claims", "APPLICANT")
+        core.ingest_and_lock_legal_source_document(self.db, self.CASE, "RULE-SYNTH-1", "Made-up rule",
+                                                   self.RULE_TEXT, "PUBLIC_LAW")
+
+    def page(self, data, case=None):
+        reply = ui.handle_legal_request(self.config, _request("POST", "/api/legal/app/workspace",
+                                                              {"case_id": case or self.CASE, **data}))
+        return reply["http_status"], json.loads(reply["body"])
+
+    def fact(self, text, date=""):
+        return {"text": text, "event_date": date, "date_certainty": "exact" if date else "unknown",
+                "source_ref": "", "parties": ["applicant"]}
+
+    def test_601b_court_days_load_the_first_time_the_app_starts(self):
+        import uclrcde_court_days as court_days
+
+        status, started = self.page({"op": "startup_check"})
+        self.assertEqual(status, 200, started)
+        self.assertEqual(started["rows"], len(court_days.BC_COURT_DAY_ROWS))
+        conn = core.open_uclrcde_db(self.db)
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM cd_court_days WHERE jurisdiction = 'BC'").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, started["rows"])
+
+    def test_601b_law_currency_on_a_law(self):
+        import uclrcde_oracle as oracle
+        import uclrcde_sources as sources
+
+        sources._ensure_tables(self.db)
+        conn = core.open_uclrcde_db(self.db)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO source_provenance (doc_id, citation, dataset, source_url, upstream_license, "
+                    "license_layers, noncommercial, label, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ("RULE-SYNTH-1", "[RSBC 2099] c. 999", "LEGISLATION-BC",
+                     "https://www.bclaws.gov.bc.ca/civix/document/id/complete/synthetic", "Made-up terms",
+                     "{}", 0, "Unofficial copy (made-up)", "2026-12-25T00:00:00+00:00"))
+        finally:
+            conn.close()
+        oracle.record_bc_law_currency(self.db, "RULE-SYNTH-1", "2026-11-29",
+                                      "https://www.bclaws.gov.bc.ca/civix/document/id/complete/synthetic", "JD", "2026-12-20")
+        import datetime as _dt
+
+        today = _dt.date.today().isoformat()
+        status, found = self.page({"op": "law_currency", "doc_id": "RULE-SYNTH-1", "today": today})
+        self.assertEqual(status, 200, found)
+        self.assertEqual(found["current_to"], "2026-11-29")
+        self.assertEqual(found["checked_on"], today)
+        self.assertEqual(found["days_since_checked"], 0)
+        core.ingest_and_lock_legal_source_document(self.db, self.CASE, "DOC-SYNTH-5", "Made-up paper",
+                                                   "A made-up paper with no currency record.", "OWN_CASE")
+        status, missing = self.page({"op": "law_currency", "doc_id": "DOC-SYNTH-5", "today": "2026-12-25"})
+        self.assertEqual(missing["status"], "NOT_RECORDED")
+        status, bad = self.page({"op": "law_currency", "doc_id": "DOC-SYNTH-NONE", "today": "2026-12-25"})
+        self.assertEqual(status, 400, bad)
+
+    def test_601b_deadline_rules_say_not_checked_until_a_lawyer_signs(self):
+        entry = {"deadline_id": "DL-SYNTH-1", "kind": "reply", "forum": "Made-up Small Claims",
+                 "rule_citation": "Made-up Rule 1", "doc_id": "RULE-SYNTH-1", "quote": self.RULE_TEXT,
+                 "trigger": "service", "period_value": 14, "period_unit": "days", "counting_method": "calendar"}
+        status, recorded = self.page({"op": "deadline_rule_record", "entry": entry, "written_by": "Jane Roe"})
+        self.assertEqual(status, 200, recorded)
+        self.assertEqual(recorded["status"], "NOT CHECKED")
+        status, listing = self.page({"op": "deadline_rules"})
+        self.assertEqual(listing["rules"][0]["status"], "NOT CHECKED")
+        status, refused = self.page({"op": "deadline_rule_sign", "deadline_id": "DL-SYNTH-1", "version": 1,
+                                     "signed_by": {"role": "clerk", "name": "Made-Up Clerk"}, "signed_on": "2026-12-25"})
+        self.assertEqual(refused["status"], "REFUSED")
+        status, signed = self.page({"op": "deadline_rule_sign", "deadline_id": "DL-SYNTH-1", "version": 1,
+                                    "signed_by": {"role": "lawyer", "name": "Made-Up Lawyer"}, "signed_on": "2026-12-25"})
+        self.assertEqual(signed["status"], "SIGNED")
+        status, listing = self.page({"op": "deadline_rules"})
+        self.assertEqual(listing["rules"][0]["status"], "SIGNED")
+        bad_entry = {**entry, "deadline_id": "DL-SYNTH-2", "quote": "Words the document does not hold."}
+        status, bad = self.page({"op": "deadline_rule_record", "entry": bad_entry, "written_by": "Jane Roe"})
+        self.assertEqual(bad["status"], "REFUSED")
+
+    def test_601b_conflicts_front_check_pairs_and_the_ready_gate(self):
+        status, ready = self.page({"op": "collect"})
+        self.assertTrue(ready["ready"], ready)
+        status, intake = self.page({"op": "conflict_start", "questions": ["What happened?"]})
+        intake_id = intake["intake_id"]
+        self.page({"op": "conflict_add_fact", "intake_id": intake_id,
+                   "fact": self.fact("The notice arrived on 2026-11-03.", "2026-11-03")})
+        status, added = self.page({"op": "conflict_add_fact", "intake_id": intake_id,
+                                   "fact": self.fact("The notice arrived on 2026-11-07.", "2026-11-07")})
+        self.assertEqual([f["kind"] for f in added["flags"]], ["CONFLICT"], added)
+        self.assertEqual(added["conflicts"][0]["side_a"]["text"], "The notice arrived on 2026-11-07.")
+        self.assertEqual(added["conflicts"][0]["side_b"]["text"], "The notice arrived on 2026-11-03.")
+        self.page({"op": "conflict_add_fact", "intake_id": intake_id,
+                   "fact": self.fact("The deposit was 500 dollars.")})
+        status, added = self.page({"op": "conflict_add_fact", "intake_id": intake_id,
+                                   "fact": self.fact("The deposit was 800 dollars.")})
+        self.assertEqual([f["kind"] for f in added["flags"]], ["CONFLICT"], added)
+        self.page({"op": "conflict_add_fact", "intake_id": intake_id,
+                   "fact": self.fact("The fence was fixed.")})
+        status, added = self.page({"op": "conflict_add_fact", "intake_id": intake_id,
+                                   "fact": self.fact("The fence was not fixed.")})
+        self.assertEqual([f["kind"] for f in added["flags"]], ["POSSIBLE_CONTRADICTION"], added)
+        self.page({"op": "conflict_add_fact", "intake_id": intake_id,
+                   "fact": self.fact("The gate was painted green.")})
+        status, added = self.page({"op": "conflict_add_fact", "intake_id": intake_id,
+                                   "fact": self.fact("The gate was painted green.")})
+        self.assertEqual([f["kind"] for f in added["flags"]], ["REPEAT"], added)
+        status, listing = self.page({"op": "conflict_list", "intake_id": intake_id})
+        self.assertEqual(sorted(c["kind"] for c in listing["conflicts"]),
+                         ["CONFLICT", "CONFLICT", "POSSIBLE_CONTRADICTION"])
+        status, blocked = self.page({"op": "collect"})
+        self.assertFalse(blocked["ready"], blocked)
+        self.assertIn("conflict", blocked["reason"])
+        status, bad = self.page({"op": "conflict_mark", "conflict_id": listing["conflicts"][0]["conflict_id"],
+                                 "mark": "winner", "marked_by": "Jane Roe"})
+        self.assertEqual(status, 400, bad)
+        for conflict in listing["conflicts"]:
+            status, marked = self.page({"op": "conflict_mark", "conflict_id": conflict["conflict_id"],
+                                        "mark": "explained", "marked_by": "Jane Roe"})
+            self.assertEqual(status, 200, marked)
+        status, ready = self.page({"op": "collect"})
+        self.assertTrue(ready["ready"], ready)
+        status, cross = self.page({"op": "conflict_add_fact", "intake_id": intake_id,
+                                   "fact": self.fact("A fact from another case.")}, case=self.OTHER)
+        self.assertEqual(status, 400, cross)
+
+    def test_601b_privacy_release_and_redaction_before_copying(self):
+        text = "Reach Jane Roe at person@example.com about the made-up file."
+        status, checked = self.page({"op": "privacy_check", "text": text, "at": self.AT})
+        self.assertEqual(status, 200, checked)
+        self.assertFalse(checked["clean"])
+        self.assertGreaterEqual(checked["counts"]["EMAIL"], 1)
+        self.assertIn("found", checked["line"])
+        status, released = self.page({"op": "privacy_release", "request_id": checked["request_id"],
+                                      "text": text, "reviewed_by": "Jane Roe", "accept_findings": True, "at": self.AT2})
+        self.assertTrue(released["allowed"], released)
+        status, checked2 = self.page({"op": "privacy_check", "text": text, "at": self.AT})
+        status, changed = self.page({"op": "privacy_release", "request_id": checked2["request_id"],
+                                     "text": text + " More words.", "reviewed_by": "Jane Roe",
+                                     "accept_findings": True, "at": self.AT2})
+        self.assertFalse(changed["allowed"])
+        status, redacted = self.page({"op": "privacy_redact", "text": text})
+        self.assertNotIn("person@example.com", redacted["text"])
+        self.assertEqual(redacted["replaced"]["EMAIL"], 1)
+        status, bad = self.page({"op": "privacy_release", "request_id": 9999, "text": text,
+                                 "reviewed_by": "Jane Roe", "accept_findings": True, "at": self.AT2})
+        self.assertEqual(status, 400, bad)
+
+    def test_601b_spine_timeline_rows_carry_quotes_and_summary_is_checked(self):
+        quote = "The made-up fence was repaired on 2099-01-06."
+        core.ingest_and_lock_legal_source_document(self.db, self.CASE, "DOC-SYNTH-1", "Made-up invoice",
+                                                   quote, "OWN_CASE")
+        status, thread = self.page({"op": "spine_add_thread", "thread_id": "TH-01",
+                                    "kind": "issue", "title": "The made-up fence"})
+        self.assertEqual(status, 200, thread)
+        row = {"event_date": "2099-01-06", "date_certainty": "exact", "doc_date": "2099-01-06",
+               "source_ref": "DOC-SYNTH-1 para 1", "verbatim_quote": quote, "doc_type": "email",
+               "parties": ["respondent"], "threads": ["TH-01"], "significance": "Made-up repair.", "links": []}
+        status, added = self.page({"op": "spine_add_row", "row": row})
+        self.assertEqual(added["row_id"], "T-0001", added)
+        status, view = self.page({"op": "spine_thread", "thread_id": "TH-01"})
+        self.assertEqual(view["rows"][0]["verbatim_quote"], quote)
+        status, good = self.page({"op": "spine_summary_check",
+                                  "summary": "The fence was repaired. [THREAD TH-01 ROW T-0001]"})
+        self.assertEqual(good["status"], "ACCEPTED", good)
+        status, bad_summary = self.page({"op": "spine_summary_check",
+                                         "summary": "The fence was repaired at some point."})
+        self.assertEqual(bad_summary["status"], "REJECTED")
+        self.assertIn("NO_TRACE", [r["kind"] for r in bad_summary["reasons"]])
+        status, bad_row = self.page({"op": "spine_add_row", "row": {**row, "verbatim_quote": "Not in the document."}})
+        self.assertEqual(status, 400, bad_row)
+
+    def test_601b_load_a_court_route(self):
+        import uclrcde_procedure as procedure
+
+        map_json = json.dumps({
+            "map_id": "MAP-SYNTH-ROUTE", "version": 1, "matter_type": "SYNTH-ROUTE", "jurisdiction": "BC",
+            "title": "Made-up route", "written_by": "JD", "written_on": "2026-01-05",
+            "reviewer": {"role": "lawyer", "signed_off_by": None, "signed_off_on": None},
+            "steps": [{"step_id": "S1", "name": "Start of claim", "needs": [], "proof": "DOCUMENT"},
+                      {"step_id": "S2", "name": "Reply filed", "needs": ["step:S1"], "proof": "NONE",
+                       "deadline": {"counted_from": "S1", "court_days": 7, "rule_ref": "Made-up Rule 1"}}],
+            "decision_tables": []})
+        note = {"step_id": "S1", "phase": "BEGINNING", "explain": ["Short explanation.", "A longer explanation."],
+                "file_what": "A made-up form.", "file_where": "The court registry.",
+                "file_how": "Bring it in person.", "serve_methods": ["personal service"],
+                "costs_and_penalties": [], "if_unfair": []}
+        notes_json = json.dumps({"notes_id": "NOTES-SYNTH-1", "version": 1, "map_id": "MAP-SYNTH-ROUTE",
+                                 "written_by": "JD", "written_on": "2026-11-19",
+                                 "reviewer": {"signed_off_by": None, "signed_off_on": None},
+                                 "steps": [note, {**note, "step_id": "S2", "phase": "MIDDLE", "serve_methods": []}]})
+        entry = {"deadline_id": "DL-SYNTH-9", "kind": "reply", "forum": "Made-up Small Claims",
+                 "rule_citation": "Made-up Rule 1", "doc_id": "RULE-SYNTH-1", "quote": self.RULE_TEXT,
+                 "trigger": "service", "period_value": 14, "period_unit": "days", "counting_method": "calendar"}
+        status, loaded = self.page({"op": "route_load", "map_json": map_json, "notes_json": notes_json,
+                                    "deadline_rules": [{"entry": entry, "written_by": "Jane Roe"}]})
+        self.assertEqual(status, 200, loaded)
+        self.assertEqual(loaded["status"], "NOT CHECKED")
+        self.assertEqual(loaded["map"]["status"], "RECORDED")
+        self.assertEqual(loaded["deadline_rules"][0]["status"], "NOT CHECKED")
+        core.ingest_and_lock_legal_source_document(self.db, self.CASE, "DOC-SYNTH-7", "Made-up claim",
+                                                   "The claimant asks for payment of 500 dollars.", "OWN_CASE")
+        proof = {"step_id": "S1", "document_doc_id": "DOC-SYNTH-7", "method": "personal service",
+                 "served_on": "2026-12-25", "served_by": "JR", "recipient_role": "respondent"}
+        status, served = self.page({"op": "route_service_proof", "map_id": "MAP-SYNTH-ROUTE",
+                                    "proof": proof, "at": self.AT})
+        self.assertEqual(status, 200, served)
+        self.assertEqual(served["status"], "RECORDED")
+        status, bad = self.page({"op": "route_load", "map_json": "{not json", "notes_json": None,
+                                 "deadline_rules": []})
+        self.assertEqual(status, 400, bad)
+
+    def test_601b_backup_check_is_wired_and_its_button_state_is_honest(self):
+        src = self.root / "originals"; src.mkdir()
+        (src / "note.txt").write_text("made-up backup contents", encoding="utf-8")
+        copy = self.root / "copy"; copy.mkdir()
+        (copy / "note.txt").write_text("made-up backup contents", encoding="utf-8")
+        settings = json.dumps({"places": [{"place": "phone", "kind": "device", "label": "This phone"},
+                                          {"place": "usb", "kind": "removable", "label": "USB stick"}],
+                               "copies_wanted": 2})
+        status, recorded = self.page({"op": "backup_record", "place": "phone", "folder": str(src),
+                                      "settings_json": settings, "at": self.AT})
+        self.assertEqual(status, 200, recorded)
+        status, checked = self.page({"op": "backup_test", "manifest_id": recorded["manifest_id"],
+                                     "place": "phone", "copy_folder": str(copy),
+                                     "settings_json": settings, "at": self.AT2})
+        self.assertEqual(checked["result"], "PASS", checked)
+        self.assertFalse(checked["button_live"])
+        self.assertIn("job 6", checked["button_note"])
+        (copy / "note.txt").write_text("changed contents", encoding="utf-8")
+        status, failed = self.page({"op": "backup_test", "manifest_id": recorded["manifest_id"],
+                                    "place": "phone", "copy_folder": str(copy),
+                                    "settings_json": settings, "at": self.AT2})
+        self.assertEqual(failed["result"], "FAIL")
+        status, bad = self.page({"op": "backup_test", "manifest_id": 9999, "place": "phone",
+                                 "copy_folder": str(copy), "settings_json": settings, "at": self.AT2})
+        self.assertEqual(status, 400, bad)
+
+    def test_601b_owner_recorded_when_a_case_starts_and_the_view_gate_asks(self):
+        reply = ui.handle_legal_request(self.config, _request("POST", "/api/legal/app/cases/new", {
+            "title": "Made-up gated case", "province": "BC", "court_level": "Small Claims",
+            "role": "APPLICANT", "owner_person": "Jane Roe", "owner_at": self.AT}))
+        self.assertEqual(reply["http_status"], 200, reply["body"])
+        created = json.loads(reply["body"])
+        self.assertEqual(created["owner"]["roles"], {"Jane Roe": "OWNER"})
+        case = created["matter_id"]
+        core.ingest_and_lock_legal_source_document(self.db, case, "DOC-SYNTH-3", "Made-up paper",
+                                                   "A paper in the gated case.", "OWN_CASE")
+        status, view = self.page({"op": "case_view", "person": "Jane Roe",
+                                  "query": {"table": "source_documents", "columns": ["doc_id"],
+                                            "where": {}, "limit": 10}, "at": self.AT2}, case=case)
+        self.assertEqual(status, 200, view)
+        self.assertEqual([row["doc_id"] for row in view["rows"]], ["DOC-SYNTH-3"])
+        status, stranger = self.page({"op": "case_view", "person": "John Doe",
+                                      "query": {"table": "source_documents", "columns": ["doc_id"],
+                                                "where": {}, "limit": 10}, "at": self.AT2}, case=case)
+        self.assertEqual(status, 400, stranger)
+        status, unnamed = self.page({"op": "conflict_list", "intake_id": 1}, case=case)
+        self.assertEqual(status, 400, unnamed)
+        status, named = self.page({"op": "conflict_list", "intake_id": 1, "person": "Jane Roe"}, case=case)
+        self.assertEqual(status, 200, named)
+
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
