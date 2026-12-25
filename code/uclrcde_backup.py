@@ -572,3 +572,21 @@ def _status_line(item: dict) -> str:
     tail = ", overdue" if item["overdue"] else ""
     return (f"{item['label']}: last restore test {item['last_test'] or 'never'} ({item['result'] or 'none'}); "
             f"next due {item['next_due']}{tail}.")
+
+
+# ---------------------------------------------------------------- B22 vault (apccs #590)
+# Encrypted backups only: a backup of the case database is made through the
+# SQLCipher vault (online backup API, key on both sides) and counts only after
+# its restore test passes. Plain copies are refused here.
+
+def write_encrypted_backup(db_path, passphrase, snapshot_path):
+    """Make one encrypted backup snapshot and restore-test it.
+
+    Inputs: the case database path, the person's passphrase and where the
+    snapshot goes. Outputs: the vault manifest (status SNAPSHOT_OK, with the
+    snapshot's SHA-256, row counts, fingerprints and chain head).
+    Errors: uclrcde_vault.VaultError when the binding is missing, the key is
+    wrong, or the restore test fails (the bad snapshot is removed)."""
+    import uclrcde_vault as vault
+
+    return vault.vault_snapshot(db_path, passphrase, snapshot_path)
