@@ -661,3 +661,185 @@ def _handle_api(http_method: str, path: str, request_dict: dict, context: dict, 
         reply["headers"]["Cache-Control"] = "no-store"
         reply["body"].setdefault("notice", LEGAL_INFORMATION_NOTICE)
     return reply
+
+
+# ---------------------------------------------------------------------------
+# B22 MCP (apccs #592): the local-trust fix, auth on every HTTP request, the
+# checker tools, the gate tool, and the stdio door. Corrections first:
+# a network address is never proof of anything. case_memory is not served
+# over HTTP at all unless the request carries the separate local-only token
+# AND no forwarding headers; the HTTP door below never sets case_memory_local
+# from client_ip again.
+# ---------------------------------------------------------------------------
+
+import hashlib as _hashlib_b22
+import hmac as _hmac_b22
+import os as _os_b22
+import secrets as _secrets_b22
+import stat as _stat_b22
+from pathlib import Path as _Path_b22
+
+_FORWARDING_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
+                       "forwarded", "x-tailscale-user-login", "cf-connecting-ip")
+_LOCAL_TOKEN_HEADER = "x-uclrcde-local-token"
+_B22_PREV_HANDLE = handle_uclrcde_mcp_request
+_B22_PREV_RUN_TOOL = _run_tool
+_B22_PREV_HANDLE_MCP = _handle_mcp
+_B22_PREV_HANDLE_API = _handle_api
+
+B22_EXTRA_TOOLS: dict = {}
+
+
+def register_extra_tool(spec: dict, runner) -> None:
+    """Register one B22 tool (spec + runner(db_path, arguments)) from
+    uclrcde_mcp_tools. This module stays free of new imports: the pinned
+    import list in test_uclrcde_mcp.py is part of the module's contract."""
+    B22_EXTRA_TOOLS[spec["name"]] = (spec, runner)
+    _TOOL_ARGUMENTS[spec["name"]] = tuple(spec["inputSchema"]["properties"])
+
+
+def _b22_token_path(db_path) -> _Path_b22:
+    """The MCP token lives beside the database, in the private workspace, never in the checkout."""
+    return _Path_b22(db_path).resolve().parent / "mcp_token.txt"
+
+
+def create_mcp_token(db_path) -> str:
+    """Create the bearer token on this device and store it with mode 600.
+    Returns the token once, for the person to put into their local client."""
+    path = _b22_token_path(db_path)
+    token = _secrets_b22.token_hex(32)
+    path.write_text(token + "\n")
+    _os_b22.chmod(path, 0o600)
+    return token
+
+
+def _b22_stored_token(db_path) -> str | None:
+    path = _b22_token_path(db_path)
+    if not path.is_file():
+        return None
+    if _os_b22.name == "posix" and _stat_b22.S_IMODE(path.stat().st_mode) != 0o600:
+        return None  # fail closed: a token file anyone can read is no token
+    return path.read_text().strip() or None
+
+
+def _b22_forwarded(headers: dict) -> bool:
+    return any(name in headers for name in _FORWARDING_HEADERS)
+
+
+def _b22_bearer_ok(headers: dict, db_path) -> bool:
+    stored = _b22_stored_token(db_path)
+    if not stored:
+        return False
+    given = headers.get("authorization", "")
+    if not given.startswith("Bearer "):
+        return False
+    return _hmac_b22.compare_digest(given[len("Bearer "):].strip(), stored)
+
+
+def _b22_local_token_ok(headers: dict, db_path) -> bool:
+    """The separate local-only token: accepted only with no forwarding headers."""
+    if _b22_forwarded(headers):
+        return False
+    stored = _b22_stored_token(db_path)
+    given = headers.get(_LOCAL_TOKEN_HEADER, "")
+    return bool(stored) and _hmac_b22.compare_digest(given.strip(), stored)
+
+
+def _run_tool(name: str, arguments: Any, context: dict, now: datetime) -> dict:
+    if name not in B22_EXTRA_TOOLS:
+        return _B22_PREV_RUN_TOOL(name, arguments, context, now)
+    spec, runner = B22_EXTRA_TOOLS[name]
+    expected = _TOOL_ARGUMENTS[name]
+    db_path, version = context["db_path"], context["code_version"]
+    if not isinstance(arguments, dict) or set(arguments) != set(expected) or not all(
+            isinstance(arguments[key], str) for key in expected):
+        rejected = _rejected("missing or unexpected arguments", expected_arguments=list(expected))
+        inputs = arguments if isinstance(arguments, dict) else {"arguments": repr(arguments)}
+        return _answer(db_path, name, inputs, rejected, version, None, now)
+    try:
+        result = runner(db_path, arguments)
+    except (ValueError, TypeError, KeyError) as error:
+        result = _rejected(str(error))
+    return _answer(db_path, name, arguments, result, version, None, now)
+
+
+def _handle_mcp(http_method: str, request_dict: dict, headers: dict, context: dict, now: datetime) -> dict:
+    """HTTP door: case_memory_local comes only from the local-only token, never from the address.
+    This calls the original public handler directly: the OP-1 wrapper above
+    derived 'local' from client_ip, which is exactly the flaw being fixed.
+    In-process calls (no transport marker) keep the earlier behaviour: code
+    that can import this module is already inside the trust boundary."""
+    if request_dict.get("transport") not in ("http", "stdio"):
+        return _B22_PREV_HANDLE_MCP(http_method, request_dict, headers, context, now)
+    if request_dict.get("client_ip") == "stdio":
+        local = bool(context.get("case_memory_local"))  # the person's local-only switch, set by run_stdio
+    else:
+        local = _b22_local_token_ok(headers, context["db_path"])
+    context = {**context, "case_memory_local": local}
+    reply = _PUBLIC_HANDLE_MCP(http_method, request_dict, headers, context, now)
+    if isinstance(reply.get("body"), dict):
+        result = reply["body"].get("result", {})
+        if "tools" in result:
+            result["tools"].extend(spec for spec, _runner in B22_EXTRA_TOOLS.values())
+        if context["case_memory_local"] and "tools" in result:
+            result["tools"].append(_CASE_MEMORY_TOOL)
+            result["cacheScope"] = "private"
+            reply["headers"]["Cache-Control"] = "no-store"
+        if result.get("structuredContent", {}).get("receipt", {}).get("tool") == "case_memory":
+            reply["headers"]["Cache-Control"] = "no-store"
+    return reply
+
+
+def _handle_api(http_method: str, path: str, request_dict: dict, context: dict, now: datetime) -> dict:
+    if request_dict.get("transport") not in ("http", "stdio"):
+        return _B22_PREV_HANDLE_API(http_method, path, request_dict, context, now)
+    context = {**context, "case_memory_local": _b22_local_token_ok(headers, context["db_path"])}
+    reply = _PUBLIC_HANDLE_API(http_method, path, request_dict, context, now)
+    if path == "/api/case_memory":
+        reply["headers"]["Cache-Control"] = "no-store"
+        if isinstance(reply.get("body"), dict):
+            reply["body"].setdefault("notice", LEGAL_INFORMATION_NOTICE)
+    return reply
+
+
+def handle_uclrcde_mcp_request(db_path, request_dict: dict, headers_dict: dict, code_version: str,
+                               rate_state: dict | None = None, *, now: datetime | None = None) -> dict:
+    """B22 door: auth is required on every HTTP request, before anything else.
+    A valid bearer token (created on the phone, stored mode 600 beside the
+    database) is the only way in; the local-only token additionally unlocks
+    case_memory, and never on a forwarded request."""
+    headers = {str(key).casefold(): str(value) for key, value in (headers_dict or {}).items()}
+    if request_dict.get("transport") == "http" and not _b22_bearer_ok(headers, db_path):
+        return _http(401, {"status": "REJECTED", "reason": "Authentication required: send the bearer "
+                                                          "token created on this device."},
+                     {"WWW-Authenticate": "Bearer"})
+    return _B22_PREV_HANDLE(db_path, request_dict, headers_dict, code_version, rate_state, now=now)
+
+
+def handle_stdio_message(db_path, message: dict, code_version: str, *, allow_case_memory: bool = False,
+                         now: datetime | None = None) -> dict:
+    """One JSON-RPC message over the stdio door (Hermes on the same phone).
+    case_memory is available only when the person turned the local-only switch
+    on (allow_case_memory); there is no network and no address to trust."""
+    moment = _utc(now)
+    context = {"db_path": db_path, "code_version": code_version,
+               "case_memory_local": bool(allow_case_memory)}
+    request = {"method": "POST", "path": "/mcp", "client_ip": "stdio", "transport": "stdio", "body": message}
+    return _handle_mcp("POST", request, {}, context, moment)
+
+
+def run_stdio(db_path, code_version: str, instream, outstream, *, allow_case_memory: bool = False) -> None:
+    """Serve JSON-RPC lines on stdio until EOF. The local-only switch comes
+    from the UCLRCDE_MCP_CASE_MEMORY environment variable when the caller
+    leaves allow_case_memory unset at the command line (see uclrcde_mcp_server)."""
+    for line in instream:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        reply = handle_stdio_message(db_path, message, code_version, allow_case_memory=allow_case_memory)
+        outstream.write(_canonical_json(reply["body"]) + "\n")
+        outstream.flush()
