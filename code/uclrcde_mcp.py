@@ -843,3 +843,46 @@ def run_stdio(db_path, code_version: str, instream, outstream, *, allow_case_mem
         reply = handle_stdio_message(db_path, message, code_version, allow_case_memory=allow_case_memory)
         outstream.write(_canonical_json(reply["body"]) + "\n")
         outstream.flush()
+
+
+# ---------------------------------------------------------------- B25 job 6 (apccs #602, step 6)
+# Existing bytes above are unchanged. _case_memory_answer opened the
+# database file directly with sqlite3 in read-only mode, which can never
+# open a SQLCipher vault. It now goes through the one opener in
+# uclrcde_core (imported above as open_uclrcde_db), which uses the vault
+# when the file is encrypted; plain files keep the read-only connection.
+
+_B25_PREV_CASE_MEMORY_ANSWER = _case_memory_answer
+
+
+def _case_memory_answer(arguments: Any, context: dict) -> dict:
+    database = None
+    try:
+        database = Path(context["db_path"]).resolve(strict=True)
+    except (KeyError, TypeError, ValueError, OSError):
+        database = None
+    if database is None or not _is_encrypted_db(database):
+        return _B25_PREV_CASE_MEMORY_ANSWER(arguments, context)
+    notice = LEGAL_INFORMATION_NOTICE
+    if not context.get("case_memory_local"):
+        return _rejected("Private case memory can only be read on 127.0.0.1.", notice=notice)
+    if not isinstance(arguments, dict) or set(arguments) != {"case_id"} or not _nonempty(arguments["case_id"]):
+        return _rejected("Case memory takes only a case_id to read.", notice=notice)
+    try:
+        with closing(open_uclrcde_db(database)) as conn:
+            case_id = _require_matter(conn, arguments["case_id"])["matter_id"]
+            items = _op1_memory_snapshot(conn, case_id)
+    except (TypeError, ValueError, OSError, sqlite3.Error):
+        return _rejected("This case's memory could not be checked.", notice=notice)
+    return {"status": "OK", "case_id": case_id, "items": items, "notice": notice}
+
+
+def _is_encrypted_db(database: Path) -> bool:
+    """Inputs: a database path. Outputs: True when it is a SQLCipher vault file. Errors: none."""
+    try:
+        if not database.is_file() or database.stat().st_size == 0:
+            return False
+        with open(database, "rb") as handle:
+            return handle.read(16) != b"SQLite format 3\x00"
+    except OSError:
+        return False

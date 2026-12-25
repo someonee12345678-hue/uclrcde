@@ -2170,3 +2170,220 @@ def run_legal_server(config: dict, host: str = "127.0.0.1", port: int = 8530,
     if isinstance(config, dict) and config.get("db_path"):
         _b25b_load_bc_court_days(config["db_path"])
     return _B25B_PREV_SERVER(config, host, port, ready_event)
+# ---------------------------------------------------------------------------
+# B22 backup status (apccs #594): the workspace can ask for the backup
+# state so a failed restore test or a stale backup (none in 7 days) shows
+# as a warning in the app. Reads only; never starts or stops anything.
+# ---------------------------------------------------------------------------
+
+_B25_BACKUP_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    if isinstance(data, dict) and data.get("op") == "backup_status":
+        import uclrcde_syncthing as _sync
+        from datetime import date as _date
+        from pathlib import Path as _Path
+        workspace = _Path(config["db_path"]).resolve().parent
+        status = {"stale": _sync.stale_warning(workspace, _date.today().isoformat()),
+                  "shared_folder_problems": _sync.audit_shared_folder(workspace),
+                  "manifest_entries": len(_sync.read_manifest(workspace))}
+        status["warning"] = bool(status["stale"]["stale"] or status["shared_folder_problems"])
+        return status
+    return _B25_BACKUP_PREV_WORKSPACE(config, data)
+
+
+# ---------------------------------------------------------------- B25 job 6: the passphrase screen and the vault (apccs #602, steps 6, 8, 9)
+# Existing bytes above are unchanged. When the case database is a SQLCipher
+# vault and this process does not hold its passphrase, the app serves only
+# the passphrase page (ui/vault.html + ui/vault.js) and the vault ops below;
+# every other request is refused as locked. The passphrase is held in memory
+# only (uclrcde_core.remember_vault_passphrase), never written anywhere.
+# Backup answers say exactly how far the backup got: saved, read back, or
+# restore tested — never one word for all three (step 8).
+
+PAGE_FILES = (*PAGE_FILES, "vault.html", "vault.js")
+
+_B25V_PREV_HANDLE = handle_legal_request
+_VAULT_OPS = ("vault_status", "vault_unlock", "vault_lock", "vault_backup")
+
+
+def _b25_vault_state(config: dict) -> dict:
+    """Inputs: the config. Outputs: {encrypted, unlocked, practice_mode} for the workspace database."""
+    db = config["db_path"]
+    encrypted = core.is_encrypted_db_file(db)
+    unlocked = (not encrypted) or core.vault_passphrase_remembered(db)
+    practice = True
+    if encrypted and unlocked:
+        try:
+            import uclrcde_start_corrected as start_corrected
+
+            practice = start_corrected.practice_notice_for(db) == "Practice mode: use made-up details only."
+        except Exception:
+            practice = True
+    return {"encrypted": encrypted, "unlocked": unlocked, "practice_mode": practice}
+
+
+def _b25_vault_workspace(config: dict, data: dict):
+    """Run one vault op, or return None when the op is not a vault op.
+
+    Inputs: the config and the workspace data. Outputs: a result dict for
+    vault_status / vault_unlock / vault_lock / vault_backup, else None.
+    Errors: ValueError in plain words (a wrong passphrase opens nothing)."""
+    if not isinstance(data, dict) or data.get("op") not in _VAULT_OPS:
+        return None
+    db = config["db_path"]
+    op = data["op"]
+    if op == "vault_status":
+        return {"status": "OK", **_b25_vault_state(config)}
+    if op == "vault_lock":
+        core.forget_vault_passphrase(db)
+        return {"status": "LOCKED", **_b25_vault_state(config)}
+    if op == "vault_unlock":
+        passphrase = data.get("passphrase")
+        if not core.is_encrypted_db_file(db):
+            return {"status": "PLAIN", "encrypted": False, "unlocked": True,
+                    "line": "This case database is not encrypted yet, so no passphrase is needed."}
+        conn = core.open_uclrcde_db(db, passphrase=passphrase)
+        conn.close()
+        return {"status": "OPEN", **_b25_vault_state(config),
+                "line": "The encrypted case database is open."}
+    # vault_backup: say exactly how far it got (saved / read back / restore tested).
+    if not core.is_encrypted_db_file(db):
+        raise ValueError("Backups are encrypted copies only: this case database is not encrypted yet.")
+    passphrase = core._B25_VAULT_PASSPHRASES.get(core._b25_db_key(db))
+    if passphrase is None:
+        raise ValueError("Type the passphrase first: the vault is locked, so no backup was made.")
+    import uclrcde_syncthing as syncthing
+
+    workspace = Path(str(config["db_path"])).resolve().parent
+    result = syncthing.publish_snapshot(db, passphrase, workspace, at=_now_stamp_full())
+    if result.get("status") == "PUBLISHED":
+        return {"status": "PUBLISHED", "saved": True, "read_back": True, "restore_tested": True,
+                "shared": True, "snapshot": result.get("snapshot"),
+                "line": "Saved, read back and restore tested: the snapshot passed its restore test "
+                        "and is in the shared backup folder."}
+    if result.get("status") == "RESTORE_FAILED":
+        return {"status": "RESTORE_FAILED", "saved": False, "read_back": True, "restore_tested": True,
+                "shared": False,
+                "line": "The snapshot was made and read back, and its restore test FAILED, so it was "
+                        "never sent anywhere. The last good snapshot is still your current backup."}
+    return {"status": result.get("status", "SNAPSHOT_FAILED"), "saved": False, "read_back": False,
+            "restore_tested": False, "shared": False,
+            "line": "No backup was saved: " + str(result.get("reason") or "the snapshot could not be made.")}
+
+
+def _now_stamp_full() -> str:
+    """Outputs: the current UTC time as an ISO string for a snapshot stamp. Errors: none."""
+    from datetime import datetime as _dt, timezone as _tz
+
+    return _dt.now(_tz.utc).replace(microsecond=0).isoformat()
+
+
+_B25_VAULT_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B25 job 6 layer: the vault ops; every other op goes to the previous layer unchanged."""
+    result = _b25_vault_workspace(config, data)
+    if result is not None:
+        return result
+    return _B25_VAULT_PREV_WORKSPACE(config, data)
+
+
+def _b25_locked_reply(config: dict, request: dict, handlers: dict | None):
+    """Answer one request while the vault is locked, or return None to pass it on.
+
+    Only the passphrase page, its script, and the vault ops are answered;
+    everything else gets a 423 saying the case database is locked."""
+    if request.get("client_ip") != "127.0.0.1":
+        return None  # the previous layer refuses non-local requests itself
+    headers = _plain(request.get("headers"))
+    if headers.get("host") not in (f"127.0.0.1:{config['port']}", f"localhost:{config['port']}"):
+        return None  # the previous layer refuses a foreign Host header itself
+    path = str(request.get("path", "")).partition("?")[0]
+    method = str(request.get("method", "")).upper()
+    if method == "GET" and path in ("/", "/vault.html"):
+        return _serve_file(config, "vault.html", handlers or {})
+    if method == "GET" and path == "/vault.js":
+        return _serve_file(config, "vault.js", handlers or {})
+    if method == "POST" and path == "/api/legal/app/workspace":
+        # The vault ops are answered here, not passed on: the previous
+        # handler layer opens the database (its court-day load) before it
+        # answers anything, which is exactly what a locked vault refuses.
+        # The same local-server checks that layer applies are applied here.
+        headers = _plain(request.get("headers"))
+        origin = headers.get("origin")
+        if origin is not None and origin not in (f"http://127.0.0.1:{config['port']}", f"http://localhost:{config['port']}"):
+            return _refused(403, "the Origin header is not this server's own address")
+        if headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            return _refused(415, "a POST must be application/json")
+        raw = _body_bytes(request.get("body"))
+        if len(raw) > MAX_BODY_BYTES:
+            return _refused(413, "the body is over 65,536 bytes")
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        if isinstance(body, dict) and body.get("op") in _VAULT_OPS:
+            try:
+                return _json_reply(200, {**_workspace(config, body), "notice": core.LEGAL_INFORMATION_NOTICE})
+            except (ValueError, TypeError, KeyError, StopIteration, AttributeError) as error:
+                return _json_reply(400, {"reason": str(error) or "Invalid workspace request.",
+                                         "notice": core.LEGAL_INFORMATION_NOTICE})
+    return _json_reply(423, {"status": "LOCKED",
+                             "reason": "This case database is encrypted. Type its passphrase to open it.",
+                             "notice": core.LEGAL_INFORMATION_NOTICE})
+
+
+_B25V_PREV_SERVER = run_legal_server
+
+
+def run_legal_server(config: dict, host: str = "127.0.0.1", port: int = 8530,
+                     ready_event=None) -> None:
+    """B25 job 6 layer: starting the app with a locked vault must still
+    serve the passphrase screen. The previous layer's start-up court-day
+    load cannot open a locked vault (and its already-loaded branch would
+    raise), so for an encrypted database the loaded mark is cleared first:
+    the loader's guarded first try then reports the refusal and the server
+    starts; _b25_ensure_court_days loads for real after the unlock."""
+    if isinstance(config, dict) and config.get("db_path") and core.is_encrypted_db_file(config["db_path"]):
+        _B25B_LOADED_COURT_DAYS.discard(config["db_path"])
+    return _B25V_PREV_SERVER(config, host, port, ready_event)
+
+
+def _b25_ensure_court_days(db) -> None:
+    """Make sure the job-5b court-day load really ran for an unlocked vault.
+
+    While the vault was locked, that loader's first try failed quietly but
+    still marked the database loaded, so its later branch would raise on the
+    missing table instead of loading. When the table is absent, un-mark and
+    load again. Inputs: the database path. Outputs: none. Errors: none."""
+    try:
+        with closing(_open(db)) as conn:
+            found = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cd_court_days'").fetchone()
+        if not found:
+            _B25B_LOADED_COURT_DAYS.discard(db)
+            _b25b_load_bc_court_days(db)
+    except Exception:
+        pass
+
+
+def handle_legal_request(config: dict, request: dict, handlers: dict | None = None) -> dict:
+    """B25 job 6 layer: an encrypted case database that this process has not
+    unlocked serves only the passphrase screen; everything else is unchanged."""
+    if isinstance(config, dict) and config.get("db_path"):
+        db = config["db_path"]
+        if core.is_encrypted_db_file(db) and not core.vault_passphrase_remembered(db):
+            problem = _config_problem(config)
+            if not problem and isinstance(request, dict) and isinstance(request.get("path"), str):
+                reply = _b25_locked_reply(config, request, handlers)
+                if reply is not None:
+                    return reply
+            return _json_reply(423, {"status": "LOCKED",
+                                     "reason": "This case database is encrypted. Type its passphrase to open it.",
+                                     "notice": core.LEGAL_INFORMATION_NOTICE})
+        if core.is_encrypted_db_file(db):
+            _b25_ensure_court_days(db)
+    return _B25V_PREV_HANDLE(config, request, handlers)
