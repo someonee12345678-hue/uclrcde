@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Legal workspace</title>
+<title>UCLRCDE legal workspace</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="app2.css">
 <script defer src="app2.js"></script>
 </head>
 <body>
-<header><strong>Legal workspace</strong>
+<header><h1>Legal workspace</h1>
 <details><summary>Information, not legal advice</summary>
 <p id="notice">Notice: this is procedural legal information, not legal advice. Check every step and deadline against the court's own rules, and speak to a lawyer, duty counsel or legal aid where you can.</p>
 </details>
@@ -19,6 +19,19 @@
 <main>
 <section id="Collect">
 <h1>Collect</h1>
+<form id="newcase">
+<h2>Start a practice case</h2>
+<p>Practice mode: use made-up details only. The matter ID is made for you; you never type one.</p>
+<label for="newcase-title">Case title</label><input id="newcase-title" maxlength="120" autocomplete="off">
+<label for="newcase-province">Province or territory</label><select id="newcase-province">
+<option value="BC">British Columbia</option><option value="AB">Alberta</option><option value="SK">Saskatchewan</option><option value="MB">Manitoba</option><option value="ON">Ontario</option><option value="QC">Quebec</option><option value="NB">New Brunswick</option><option value="NS">Nova Scotia</option><option value="PE">Prince Edward Island</option><option value="NL">Newfoundland and Labrador</option><option value="YT">Yukon</option><option value="NT">Northwest Territories</option><option value="NU">Nunavut</option><option value="FEDERAL">Federal</option></select>
+<label for="newcase-court">Court level</label><select id="newcase-court">
+<option>Provincial</option><option>Supreme</option><option>Court of Appeal</option><option>Small Claims</option><option>Tribunal</option><option>Federal Court</option></select>
+<label for="newcase-role">Your role</label><select id="newcase-role">
+<option value="APPLICANT">Applicant</option><option value="RESPONDENT">Respondent</option><option value="PLAINTIFF">Plaintiff</option><option value="DEFENDANT">Defendant</option><option value="APPELLANT">Appellant</option><option value="CLAIMANT">Claimant</option><option value="PETITIONER">Petitioner</option></select>
+<button id="newcase-go">Start a practice case</button>
+<p id="newcase-result" role="status"></p>
+</form>
 <label for="thought">Tell us anything. Questions, facts, worries, corrections.</label>
 <textarea id="thought" maxlength="4000" rows="5"></textarea>
 <p>Stays on this device. Use your keyboard’s offline microphone to dictate.</p>
@@ -50,10 +63,16 @@
 </div></fieldset>
 <button id="follow">Collect a follow-up</button></section>
 <section id="Steps" hidden><h1>Steps</h1>
-<p>You are responsible for your own dates</p><div id="screens"></div></section>
+<p>You are responsible for your own dates</p>
+<label for="stepmap">Procedure map</label><select id="stepmap"></select>
+<label for="stepstep">Step</label><select id="stepstep"></select>
+<label for="stepdoc">Locked document</label><select id="stepdoc"></select>
+<p>Pick from the lists. The codes behind them stay under Advanced.</p>
+<div id="courtcards"></div>
+<div id="screens"></div></section>
 <section id="Tools" hidden><h1>Tools</h1>
 <div id="utilities"></div>
-<a href="keys.html">Sources and free keys</a>
+<a href="/keys.html">Sources and free keys</a>
 <h2>Settings</h2>
 <button role="switch" aria-checked="false" id="advanced">Advanced off</button>
 <button id="large" aria-pressed="false">Large text</button>

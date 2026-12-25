@@ -15,6 +15,40 @@
     return result;
   };
   const workspace = (op, data = {}) => api("app/workspace", {op, case_id:el("matter").value, ...data});
+  const STATUSES = ["VERIFIED", "NEEDS VALIDATION", "CAN'T ANSWER", "NOT CHECKED", "NOT RECORDED", "SUPERSEDED"];
+  function badge(text) {
+    const found = STATUSES.find(s => String(text).toUpperCase().includes(s));
+    if (!found) return null;
+    const wrap = node("span");
+    const mark = node("strong", found);
+    mark.classList.add("badge");
+    const why = node("details");
+    why.append(node("summary", "why"), node("p", "This label comes from the engine's own record for this part of your case. Tap a part in Prepare to see what is behind it."));
+    wrap.append(mark, why);
+    return wrap;
+  }
+  function cardLines(value) {
+    if (value === null || value === undefined || value === "" ||
+        (typeof value === "object" && !Object.keys(value).length)) return [node("p", "Nothing recorded")];
+    if (typeof value === "string") {
+      const lines = value.split("\n").filter(Boolean).map(line => {
+        const p = node("p", line);
+        const mark = badge(line);
+        if (mark) p.append(" ", mark);
+        return p;
+      });
+      return lines.length ? lines : [node("p", "Nothing recorded")];
+    }
+    if (Array.isArray(value)) return value.flatMap(item => cardLines(item));
+    return Object.entries(value).map(([key, item]) => {
+      const p = node("p");
+      p.append(node("strong", key.replaceAll("_", " ") + ": "), node("span", typeof item === "object" ? "" : String(item)));
+      const mark = badge(typeof item === "object" ? JSON.stringify(item) : item);
+      if (mark) p.append(" ", mark);
+      if (typeof item === "object" && item !== null) p.append(...cardLines(item));
+      return p;
+    });
+  }
   const on = (target, task, event = "click") => target.addEventListener(event, async e => {
     e.preventDefault();
     el("error").textContent = "";
@@ -45,8 +79,13 @@
       if (version !== epoch) return;
       for (const [label, value] of Object.entries(result.sections)) {
         const part = node("article");
-        part.append(node("h2", label), node("pre", typeof value === "string" ? value :
-          Object.keys(value).length ? JSON.stringify(value, null, 2) : "Nothing recorded"));
+        part.append(node("h2", label));
+        part.append(...cardLines(value));
+        const raw = node("details");
+        raw.classList.add("advanced");
+        raw.append(node("summary", "Raw record (Advanced)"), node("pre", typeof value === "string" ? value :
+          JSON.stringify(value, null, 2)));
+        part.append(raw);
         el("parts").append(part);
       }
       el("blocked").textContent = result.ready ? "Confirm all parts to continue." : result.reason || "Sort every item in Collect.";
@@ -214,7 +253,8 @@
     el("utilities").append(form);
   }
   const date = ["date","On date","date"];
-  tool("law","Look up a law",[["library","Library",["BC","Federal"]],["document","Locked document ID or federal chapter"],["section","Section"],date]);
+  tool("law_lookup","Look up a law",[["expression_uri","Expression address"],["eid","Provision address"],date],
+    d => ({expression_uri:d.expression_uri, eid:d.eid, on_date:d.date}));
   tool("support","Child support estimate",[date,["pattern","Pattern",["one_home","shared","split"]],
     ["a","Annual income A","number"],["b","Annual income B","number"],["ca","Children A","number"],["cb","Children B","number"]],
     d => ({request:{on_date:d.date, pattern:d.pattern, incomes:{parent_a:+d.a,parent_b:+d.b},children:{parent_a:+d.ca,parent_b:+d.cb}}}));
@@ -222,6 +262,81 @@
   tool("deadline","Deadline rules",[["rule","Deadline ID"],["jurisdiction","Jurisdiction"],date]);
   tool("cite","Check citations",[["text","Text to check"]]);
   start().catch(error => el("error").textContent = error.message);
+})();
+
+// Start a practice case from the page; the server makes the matter ID.
+(() => {
+  const go = document.getElementById("newcase-go");
+  go.addEventListener("click", async e => {
+    e.preventDefault();
+    const out = document.getElementById("newcase-result");
+    out.textContent = "";
+    try {
+      const response = await fetch("/api/legal/app/cases/new", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          title: document.getElementById("newcase-title").value,
+          province: document.getElementById("newcase-province").value,
+          court_level: document.getElementById("newcase-court").value,
+          role: document.getElementById("newcase-role").value
+        })
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.reason || "Request refused");
+      sessionStorage.setItem("workspaceMatter", result.matter_id);
+      out.textContent = "Case started: " + result.title + ". " + result.practice;
+      location.reload();
+    } catch (error) { out.textContent = error.message; }
+  });
+})();
+
+// Steps pick lists: fill the screens' code fields from lists, and keep the
+// code fields themselves under Advanced.
+(() => {
+  const picker = document.getElementById("matter");
+  const screens = document.getElementById("screens");
+  const mapSel = document.getElementById("stepmap");
+  const stepSel = document.getElementById("stepstep");
+  const docSel = document.getElementById("stepdoc");
+  const fill = (select, items, label) => {
+    select.replaceChildren();
+    select.add(new Option(label, ""));
+    for (const item of items) select.add(new Option(item.title || item.id, item.id));
+  };
+  const setScreenInputs = (suffix, value) => {
+    for (const input of screens.querySelectorAll("input")) {
+      if (input.id.endsWith(suffix)) input.value = value;
+    }
+  };
+  async function loadChoices() {
+    if (!picker.value) return;
+    const response = await fetch("/api/legal/app/workspace", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({op: "choices", case_id: picker.value, map: mapSel.value || undefined})
+    });
+    const result = await response.json();
+    if (!response.ok) return;
+    if (!mapSel.value) fill(mapSel, result.maps, "Choose a procedure map");
+    fill(stepSel, result.steps, "Choose a step");
+    fill(docSel, result.documents, "Choose a locked document");
+    const cards = await (await fetch("/api/legal/app/workspace", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({op: "court_cards", case_id: picker.value})
+    })).json();
+    const box = document.getElementById("courtcards");
+    box.replaceChildren();
+    for (const card of cards.cards || []) {
+      const item = document.createElement("article");
+      const head = document.createElement("strong");
+      head.textContent = card.title || card.card_id || "Court AI rules";
+      item.append(head);
+      box.append(item);
+    }
+  }
+  mapSel.addEventListener("change", () => { setScreenInputs("-map", mapSel.value); loadChoices(); });
+  stepSel.addEventListener("change", () => setScreenInputs("-step", stepSel.value));
+  docSel.addEventListener("change", () => setScreenInputs("-document", docSel.value));
+  new MutationObserver(loadChoices).observe(picker, {childList: true});
 })();
 
 // The existing screens request a matter ID. Keep it aligned with the workspace picker.
@@ -232,6 +347,10 @@
     for (const input of screens.querySelectorAll('input[id$="-case"]')) {
       input.value = picker.value;
       input.readOnly = true;
+      input.classList.add("advanced");
+      for (const label of input.labels) label.classList.add("advanced");
+    }
+    for (const input of screens.querySelectorAll('input[id$="-map"], input[id$="-step"], input[id$="-document"]')) {
       input.classList.add("advanced");
       for (const label of input.labels) label.classList.add("advanced");
     }

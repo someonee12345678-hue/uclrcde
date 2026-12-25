@@ -1142,3 +1142,139 @@ def _workspace(config: dict, data: dict) -> dict:
     answers = [data.get("reply") or "", data.get("reply2") or ""]
     result = gate.gate_answer(config["db_path"], packet, answers, data.get("on_date") or None)
     return {"gate": result, "passages": preview["passages"]}
+
+# ---------------------------------------------------------------- B22 install (apccs #589)
+# Start a case from the page, the five-tab page at /, and pick-list data for Steps.
+# Existing bytes above are unchanged; this layer only adds routes and ops.
+
+_B22_PREV_APP_ACTION = _app_action
+_B22_PREV_ANSWER = _answer
+_B22_PREV_WORKSPACE = _workspace
+
+_B22_PROVINCES = sorted(core.SUPPORTED_JURISDICTIONS)
+_B22_ROLES = sorted(core.SUPPORTED_FILING_ROLES)
+_B22_COURT_LEVELS = ("Provincial", "Supreme", "Court of Appeal", "Small Claims", "Tribunal", "Federal Court")
+
+
+def _b22_new_case(config: dict, method: str, body: dict | None) -> dict:
+    """Create one practice case with a generated matter ID. Inputs: the config, the method and the JSON body
+    {title, province, court_level, role}. Outputs: a JSON reply with the new matter_id and the practice line.
+    Errors: refusals are JSON replies (405, 400); nothing is written on a refusal."""
+    if method != "POST":
+        return _refused(405, "Use POST.", {"Allow": "POST"})
+    if not isinstance(body, dict) or set(body) != {"title", "province", "court_level", "role"}:
+        raise ValueError("Send exactly title, province, court_level and role.")
+    title = body["title"]
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("Give the case a title.")
+    province = str(body["province"]).upper() if isinstance(body["province"], str) else ""
+    if province not in core.SUPPORTED_JURISDICTIONS:
+        raise ValueError("Choose a province or territory from the supported list.")
+    role = str(body["role"]).upper() if isinstance(body["role"], str) else ""
+    if role not in core.SUPPORTED_FILING_ROLES:
+        raise ValueError("Choose a role from the supported list.")
+    court_level = body["court_level"]
+    if court_level not in _B22_COURT_LEVELS:
+        raise ValueError("Choose a court level from the list.")
+    db = config["db_path"]
+    core.open_uclrcde_db(db).close()
+    stamp = _now_stamp()
+    with closing(_open(db)) as conn:
+        rows = conn.execute("SELECT matter_id FROM matters WHERE matter_id LIKE ?", (f"MATTER-{stamp}-%",)).fetchall()
+    used = {row[0] for row in rows}
+    number = 1
+    while f"MATTER-{stamp}-{number}" in used:
+        number += 1
+    result = core.init_uclrcde_db_and_register_matter(db, f"MATTER-{stamp}-{number}", title.strip(), province, court_level, role)
+    return _json_reply(200, {**result, "practice": "Practice mode: use made-up details only.",
+                             "notice": core.LEGAL_INFORMATION_NOTICE})
+
+
+def _now_stamp() -> str:
+    """Outputs: today's date as YYYYMMDD for a generated matter ID. Errors: none."""
+    import datetime as _dt
+    return _dt.date.today().strftime("%Y%m%d")
+
+
+def _app_action(config: dict, method: str, action: str, query: dict, body: dict | None) -> dict:
+    """B22 layer: the cases/new action; every other action goes to the previous layer unchanged."""
+    if action == "cases/new":
+        try:
+            return _b22_new_case(config, method, body)
+        except (ValueError, TypeError, KeyError) as error:
+            return _json_reply(400, {"reason": str(error) or "Invalid new-case request.",
+                                     "notice": core.LEGAL_INFORMATION_NOTICE})
+    return _B22_PREV_APP_ACTION(config, method, action, query, body)
+
+
+def _answer(config: dict, request: dict, handlers: dict) -> dict:
+    """B22 layer: / serves the five-tab page and /classic.html serves the older page; all safety
+    checks of the previous layer still run because the request is only renamed before it is passed on."""
+    path, mark, query = str(request.get("path", "")).partition("?")
+    if str(request.get("method", "")).upper() == "GET" and path == "/":
+        return _B22_PREV_ANSWER(config, {**request, "path": "/app2.html" + mark + query}, handlers)
+    if str(request.get("method", "")).upper() == "GET" and path == "/classic.html":
+        return _B22_PREV_ANSWER(config, {**request, "path": "/index.html" + mark + query}, handlers)
+    return _B22_PREV_ANSWER(config, request, handlers)
+
+
+def _b22_choices(config: dict, data: dict) -> dict:
+    """Pick lists for Steps: procedure maps, the steps of one map, and the matter's locked documents.
+    Inputs: the config and {case_id, map?}. Outputs: {maps, steps, documents, court_level}. Errors: ValueError."""
+    import uclrcde_procedure as procedure
+
+    db = config["db_path"]
+    with closing(_open(db)) as conn:
+        if not _matter_exists(conn, data["case_id"]):
+            raise ValueError("Choose a registered matter.")
+        matter = conn.execute("SELECT court_level FROM matters WHERE matter_id = ?", (data["case_id"],)).fetchone()
+        maps = []
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pe_procedure_maps'").fetchone():
+            seen = set()
+            for map_id, map_json in conn.execute(
+                    "SELECT map_id, map_json FROM pe_procedure_maps ORDER BY version DESC").fetchall():
+                if map_id in seen:
+                    continue
+                seen.add(map_id)
+                try:
+                    parsed = json.loads(map_json)
+                except ValueError:
+                    continue
+                maps.append({"id": map_id, "title": parsed.get("title", map_id),
+                             "matter_type": parsed.get("matter_type", "")})
+        documents = []
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_documents'").fetchone():
+            documents = [{"id": row[0], "title": row[1]} for row in conn.execute(
+                "SELECT doc_id, title FROM source_documents WHERE case_id = ? ORDER BY doc_id",
+                (data["case_id"],)).fetchall()]
+    steps = []
+    chosen = data.get("map")
+    if chosen:
+        match = next((m for m in maps if m["id"] == chosen), None)
+        if match is None:
+            raise ValueError("Choose a procedure map from the list.")
+        with closing(_open(db)) as conn:
+            row = conn.execute(
+                "SELECT map_json FROM pe_procedure_maps WHERE map_id = ? ORDER BY version DESC LIMIT 1",
+                (chosen,)).fetchone()
+        parsed = json.loads(row[0])
+        steps = [{"id": step.get("step_id", step.get("id", "")), "title": step.get("title", step.get("name", ""))}
+                 for step in parsed.get("steps", [])]
+    return {"maps": maps, "steps": steps, "documents": documents,
+            "court_level": matter[0] if matter else ""}
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B22 layer: Steps pick lists, the library provision lookup and the court AI-rule cards;
+    every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op == "choices":
+        return _b22_choices(config, data)
+    if op == "law_lookup":
+        import uclrcde_library as library
+        return library.look_up_provision(config["db_path"], data["expression_uri"], data["eid"],
+                                         data.get("on_date") or None)
+    if op == "court_cards":
+        import uclrcde_courts as courts
+        return {"cards": courts.load_verified_bc_court_ai_cards(config["db_path"])}
+    return _B22_PREV_WORKSPACE(config, data)

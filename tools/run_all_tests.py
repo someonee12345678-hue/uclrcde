@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -70,7 +71,10 @@ def run_test_file(path: Path) -> tuple[str, bool, str]:
         except subprocess.TimeoutExpired:
             return label, False, f"timed out after {PER_FILE_TIMEOUT_SECONDS}s"
         seconds = time.monotonic() - started
-    ok = proc.returncode == 0
+    ran = re.findall(r"^Ran (\d+) tests? in ", proc.stderr + proc.stdout, re.MULTILINE)
+    ok = proc.returncode == 0 and bool(ran) and int(ran[-1]) > 0
+    if proc.returncode == 0 and not ok:
+        return label, False, "no tests ran (a file must run at least one test)"
     if not ok:
         tail = (proc.stdout + "\n" + proc.stderr).strip().splitlines()[-OUTPUT_TAIL_LINES:]
         print(f"\n----- {path.name} failed (exit code {proc.returncode}); last lines of its output -----")
