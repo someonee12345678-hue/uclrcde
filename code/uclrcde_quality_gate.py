@@ -325,3 +325,60 @@ def gate_answer(db_path, packet, answers, on_date=None):
                 "correction_message": _correction_message(failed),
                 "controls_failed": controls_failed}
     return {"status": "OPEN", "answer": parsed[0], "controls_failed": controls_failed}
+
+
+# ---------------------------------------------------------------- B25 job 1: three holes in the live gate closed
+# Existing bytes above are unchanged; these later definitions replace the earlier ones when the module loads.
+# 1. Real Ask packets carry pinpoints such as "line 2, characters 25-39", which name no paragraph. The paragraph
+#    checker refuses that wording, so the exact-quotes check failed its own control and was skipped.
+# 2. A checker that failed its own control was switched off. A broken checker now closes the gate.
+# 3. A claim with no quote at all went through. A claim now needs exact words.
+
+_PARAGRAPH_PINPOINT_RE = re.compile(r"\bpara(?:graph)?\b", re.IGNORECASE)
+_B25_PREV_GATE_ANSWER = gate_answer
+
+
+def _check_quotes(db_path, packet, answer):
+    """Every quote must match its passage and the locked document, whatever form the pinpoint takes."""
+    failures = []
+    passages = _passages(packet)
+    for index, claim in enumerate(answer["claims"]):
+        words, source = claim.get("exact_words"), claim.get("source")
+        if not isinstance(words, str) or not words.strip():
+            failures.append(_fail("exact quotes", "a claim gives no exact words from the packet",
+                                  f"claim {index + 1}"))
+            continue
+        if not isinstance(source, int) or not 1 <= source <= len(passages):
+            continue  # the traced check reports this claim
+        passage = passages[source - 1]
+        if not sources.verify_quote_in_passage(words, str(passage.get("snippet", ""))).get("verified"):
+            failures.append(_fail("exact quotes", "a quote does not match its passage word for word",
+                                  f"claim {index + 1}"))
+            continue
+        doc_id, pinpoint = passage.get("doc_id"), passage.get("pinpoint")
+        if not doc_id or not pinpoint:
+            continue
+        if _PARAGRAPH_PINPOINT_RE.search(str(pinpoint)):
+            confirmed = quote_check.check_quote(db_path, doc_id, words, pinpoint)["status"] in (
+                "MATCH", "MATCH_OTHER_PARAGRAPH")
+        else:
+            confirmed = sources.verify_quote_in_locked_document(db_path, doc_id, words).get("verified") is True
+        if not confirmed:
+            failures.append(_fail("exact quotes", "the quote checker did not confirm the quote "
+                                                  "against the locked document", f"claim {index + 1}"))
+    return failures
+
+
+def gate_answer(db_path, packet, answers, on_date=None):
+    """The gate as before, except that a checker which fails its own known-good answer closes it.
+
+    Inputs, outputs and errors: as the earlier gate_answer. A broken checker is reported as "checker down".
+    """
+    result = _B25_PREV_GATE_ANSWER(db_path, packet, answers, on_date)
+    broken = [_fail("checker down", f"the {name} check failed its own test, so nothing can be opened", "gate")
+              for name in result["controls_failed"]]
+    if not broken:
+        return result
+    failed = broken + result.get("failed", [])
+    return {"status": "CLOSED", "failed": failed, "correction_message": _correction_message(failed),
+            "controls_failed": result["controls_failed"]}
