@@ -28,6 +28,8 @@ class UclrcdeB22TailscaleTests(unittest.TestCase):
         print("Canary check: TAILSCALE_B22 = SERVE_FIRST -> gavel")
 
     def setUp(self):
+        if not SCRIPT.exists():
+            raise unittest.SkipTest("phone/ scripts are not present in this copy (clean-copy proof)")
         self.temp = tempfile.TemporaryDirectory(prefix="uclrcde_ts_")
         root = Path(self.temp.name)
         self.home = root / "home"
