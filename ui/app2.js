@@ -137,8 +137,23 @@
   });
   on(el("check"), async () => {
     const version = epoch;
-    const result = await workspace("check", {...request, reply:el("reply").value});
-    if (version === epoch) el("answer").replaceChildren(node("strong", result.status), node("pre", JSON.stringify(result, null, 2)));
+    const result = await workspace("gate_check", {...request, reply:el("reply").value, reply2:el("reply2").value,
+      on_date:new Date().toISOString().slice(0, 10)});
+    if (version !== epoch) return;
+    const gate = result.gate;
+    if (gate.status === "OPEN") {
+      const lines = [node("strong", "OPEN - checked answer")];
+      for (const claim of gate.answer.claims) lines.push(node("p", claim.says));
+      el("answer").replaceChildren(...lines);
+    } else {
+      const lines = [node("strong", "CLOSED - nothing of the answer is shown")];
+      for (const f of gate.failed) lines.push(node("p", f.check + ": " + f.why));
+      const pre = node("pre", gate.correction_message);
+      const copy = node("button", "Copy correction");
+      on(copy, async () => { await navigator.clipboard.writeText(gate.correction_message); });
+      lines.push(pre, copy);
+      el("answer").replaceChildren(...lines);
+    }
   });
   window.uclrcdeScreens = {register(id, mount) {
     mount(el("screen-" + id), {get:path => api(id + "/" + path), post:(path, data) => api(id + "/" + path, data)});
