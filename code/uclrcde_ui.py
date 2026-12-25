@@ -1733,3 +1733,440 @@ def handle_upload_request(config: dict, request: dict) -> dict:
 def handle_upload_stream(config: dict, headers: dict, client_ip: str, chunks) -> dict:
     """B25 job 5a layer: a streamed upload is indexed when it is added."""
     return _b25a_index_reply(config, _B25A_PREV_UPLOAD_STREAM(config, headers, client_ip, chunks))
+
+
+# ---------------------------------------------------------------- B25 job 5b: the rest of the table (apccs #601)
+# Existing bytes above are unchanged. Rows: 13d (BC law currency on a law),
+# 2a (deadline rules in Tools, NOT CHECKED until a lawyer's signature is
+# recorded), 16a (fact conflicts in Prepare, behind the front check the
+# issue's warning demands), 20b/20c (privacy, release and redaction before
+# "Copy for manual sending"), 22a (the case spine timeline), 23c ("Load a
+# court route"), 24b ("Test my backup" — the check is wired; its one-tap
+# button goes live with job 6), 1b (the case owner record and the read-only
+# view gate), and the shipped BC court-day table, loaded the first time the
+# app starts.
+
+import re as _b25b_re
+from datetime import date as _b25b_date
+from datetime import datetime as _b25b_datetime
+from datetime import timezone as _b25b_timezone
+
+_B25B_PREV_WORKSPACE = _workspace
+_B25B_PREV_APP_ACTION = _app_action
+_B25B_PREV_HANDLE = handle_legal_request
+_B25B_PREV_SERVER = run_legal_server
+_B25B_LOADED_COURT_DAYS: set = set()
+_B25B_MARKS = ("explained", "disputed", "misread", "still_open")
+_B25B_READ_ROLES = ("OWNER", "EDITOR", "READER")
+_B25B_WRITE_ROLES = ("OWNER", "EDITOR")
+
+
+def _b25b_now() -> str:
+    """Outputs: the current UTC time as ISO text with an offset. Errors: none."""
+    return _b25b_datetime.now(_b25b_timezone.utc).isoformat(timespec="seconds")
+
+
+def _b25b_load_bc_court_days(db_path: str) -> dict:
+    """Load the shipped BC court-day table once (issue #601: nothing loaded
+    it). Inputs: the database path. Outputs: the record result, or
+    ALREADY_LOADED when this process already loaded it for this database.
+    Errors: none; a refusal is reported, never hidden."""
+    import uclrcde_court_days as court_days
+
+    if db_path in _B25B_LOADED_COURT_DAYS:
+        with closing(_open(db_path)) as conn:
+            row = conn.execute("SELECT COUNT(*) FROM cd_court_days WHERE jurisdiction = 'BC'").fetchone()
+        return {"status": "ALREADY_LOADED", "rows": row[0] if row else 0}
+    _B25B_LOADED_COURT_DAYS.add(db_path)
+    try:
+        with closing(_open(db_path)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cd_court_days'").fetchone():
+                row = conn.execute("SELECT COUNT(*) FROM cd_court_days WHERE jurisdiction = 'BC'").fetchone()
+                if row and row[0]:
+                    return {"status": "ALREADY_RECORDED", "rows": row[0]}
+        result = court_days.record_court_days(db_path, "BC", list(court_days.BC_COURT_DAY_ROWS),
+                                               court_days.BC_COURT_DAY_CHECK)
+        return {"status": result["status"], "rows": len(court_days.BC_COURT_DAY_ROWS)}
+    except Exception as error:  # the loader must never stop the app from answering
+        return {"status": "REFUSED", "reason": str(error)}
+
+
+def _b25b_roles(db_path: str, case_id: str) -> dict:
+    """Inputs: the database and a case. Outputs: {person: role} from the
+    owner record (row 1b), or {} when no role was ever recorded. Errors: none."""
+    with closing(_open(db_path)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dm_case_roles'").fetchone():
+            return {}
+        roles = {}
+        for person, role in conn.execute(
+                "SELECT person, role FROM dm_case_roles WHERE case_id = ? ORDER BY row_id", (case_id,)):
+            roles[person] = role
+    return roles
+
+
+def _b25b_gate(db_path: str, case_id: str, data: dict, write: bool = False) -> None:
+    """The read-only view gate (row 1b): once a case has an owner record,
+    every door wired here asks that table before showing anything. A case
+    with no recorded roles yet is not gated. Inputs: the database, the case,
+    the command (its "person" names who is asking) and whether the door
+    changes anything. Outputs: none. Errors: ValueError when the person has
+    no role that allows the door."""
+    roles = _b25b_roles(db_path, case_id)
+    if not roles:
+        return
+    person = data.get("person")
+    role = roles.get(person) if isinstance(person, str) else None
+    if role not in _B25B_READ_ROLES:
+        raise ValueError("This case has an owner record. Say who you are (person) with a role "
+                         "on this case before anything is shown.")
+    if write and role not in _B25B_WRITE_ROLES:
+        raise ValueError(f"{person} may look at this case but not change it (role {role}).")
+
+
+def _b25b_ensure_conflicts(db_path: str) -> None:
+    """Make the conflict-marks table (row 16a) if it is missing. Errors: none."""
+    with closing(_open(db_path)) as conn, conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS b25_conflicts (conflict_id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, "
+            "intake_id INTEGER NOT NULL, fact_id INTEGER NOT NULL, other_fact_id INTEGER NOT NULL, "
+            "kind TEXT NOT NULL, mark TEXT, marked_by TEXT, marked_at TEXT)")
+
+
+def _b25b_tokens(text: str) -> tuple:
+    """Split a fact's words from its dates and numbers (the issue's warning).
+    Inputs: the fact text. Outputs: (words with dates/numbers blanked out,
+    the dates found, the numbers found). Errors: none."""
+    dates = _b25b_re.findall(r"\d{4}-\d{2}-\d{2}", text)
+    rest = _b25b_re.sub(r"\d{4}-\d{2}-\d{2}", " <date> ", text.lower())
+    numbers = _b25b_re.findall(r"\$?\d[\d,]*(?:\.\d+)?", rest)
+    words = _b25b_re.sub(r"\$?\d[\d,]*(?:\.\d+)?", " <num> ", rest)
+    words = " ".join(_b25b_re.sub(r"[^a-z0-9<>]+", " ", words).split())
+    return words, dates, numbers
+
+
+def _b25b_front_check(new_text: str, other_text: str) -> str | None:
+    """The check in front of the contradiction finder (issue #601 warning):
+    the same words with a different date, number or amount is a CONFLICT,
+    never a REPEAT. Inputs: two fact texts. Outputs: "CONFLICT" or None.
+    Errors: none."""
+    import difflib
+
+    new_words, new_dates, new_numbers = _b25b_tokens(new_text)
+    old_words, old_dates, old_numbers = _b25b_tokens(other_text)
+    if new_dates == old_dates and new_numbers == old_numbers:
+        return None
+    if new_words == old_words or difflib.SequenceMatcher(None, new_words, old_words).ratio() >= 0.9:
+        return "CONFLICT"
+    return None
+
+
+def _b25b_fact_view(db_path: str, fact_id: int) -> dict:
+    """Inputs: the database and a fact ID. Outputs: the fact's text and
+    source, for showing both sides of a conflict. Errors: none."""
+    with closing(_open(db_path)) as conn:
+        row = conn.execute("SELECT text, event_date, source_ref FROM intake_facts WHERE fact_id = ?",
+                           (fact_id,)).fetchone()
+    if row is None:
+        return {"fact_id": fact_id, "text": None, "event_date": None, "source_ref": None}
+    return {"fact_id": fact_id, "text": row[0], "event_date": row[1], "source_ref": row[2]}
+
+
+def _b25b_conflict_rows(db_path: str, case_id: str, intake_id=None) -> list:
+    """Inputs: the database, a case and an optional intake. Outputs: every
+    recorded conflict of the case with both sides shown. Errors: none."""
+    _b25b_ensure_conflicts(db_path)
+    with closing(_open(db_path)) as conn:
+        if intake_id is None:
+            rows = conn.execute(
+                "SELECT conflict_id, intake_id, fact_id, other_fact_id, kind, mark, marked_by "
+                "FROM b25_conflicts WHERE case_id = ? ORDER BY conflict_id", (case_id,)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT conflict_id, intake_id, fact_id, other_fact_id, kind, mark, marked_by "
+                "FROM b25_conflicts WHERE case_id = ? AND intake_id = ? ORDER BY conflict_id",
+                (case_id, intake_id)).fetchall()
+    return [{"conflict_id": row[0], "intake_id": row[1], "kind": row[4],
+             "mark": row[5], "marked_by": row[6],
+             "side_a": _b25b_fact_view(db_path, row[2]), "side_b": _b25b_fact_view(db_path, row[3])}
+            for row in rows]
+
+
+def _b25b_open_conflict(db_path: str, case_id: str) -> bool:
+    """Inputs: the database and a case. Outputs: True when a conflict exists
+    that nobody has marked yet — "Ready to ask" stays off while one does.
+    Errors: none."""
+    _b25b_ensure_conflicts(db_path)
+    with closing(_open(db_path)) as conn:
+        row = conn.execute("SELECT 1 FROM b25_conflicts WHERE case_id = ? AND mark IS NULL LIMIT 1",
+                           (case_id,)).fetchone()
+    return row is not None
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B25 job 5b layer: currency, deadline rules, conflicts, privacy, the
+    spine, court routes, the backup check and the owner gate. Every other
+    op goes to the previous layer unchanged, except that Prepare's ready
+    flag also answers to unmarked conflicts and, once a case has an owner
+    record, to the view gate."""
+    op = data.get("op")
+    db = config["db_path"]
+    if op in ("collect", "prepare"):
+        case = _b25a_require_case(config, data)
+        _b25b_gate(db, case, data)
+        result = _B25B_PREV_WORKSPACE(config, data)
+        if isinstance(result, dict) and result.get("ready") and _b25b_open_conflict(db, case):
+            result = {**result, "ready": False,
+                      "reason": "A fact conflict has not been looked at yet. Mark each conflict "
+                                "explained, disputed, misread or still open in Prepare first."}
+        return result
+    if op not in ("startup_check", "law_currency", "deadline_rule_record", "deadline_rule_sign",
+                  "deadline_rules", "conflict_start", "conflict_add_fact", "conflict_list",
+                  "conflict_mark", "privacy_check", "privacy_release", "privacy_redact",
+                  "spine_add_thread", "spine_add_row", "spine_thread", "spine_summary_check",
+                  "route_load", "route_service_proof", "backup_record", "backup_test",
+                  "case_owner", "case_grant", "case_view"):
+        return _B25B_PREV_WORKSPACE(config, data)
+    if op == "startup_check":
+        return _b25b_load_bc_court_days(db)
+    if op in ("deadline_rule_record", "deadline_rule_sign", "deadline_rules",
+              "backup_record", "backup_test"):
+        case = None
+    else:
+        case = _b25a_require_case(config, data)
+    if op == "law_currency":
+        import uclrcde_oracle as oracle
+
+        if _b25a_doc_case(config, data.get("doc_id")) != case:
+            raise ValueError("That law belongs to another case.")
+        found = oracle.latest_bc_law_currency(db, data["doc_id"])
+        if found is None:
+            return {"status": "NOT_RECORDED", "doc_id": data["doc_id"],
+                    "line": "No currency check has been recorded for this law yet."}
+        checked_on = None
+        with closing(_open(db)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bc_law_currency'").fetchone():
+                row = conn.execute(
+                    "SELECT recorded_at FROM bc_law_currency WHERE doc_id = ? AND current_to = ? "
+                    "ORDER BY recorded_at DESC LIMIT 1", (data["doc_id"], found["current_to"])).fetchone()
+                checked_on = row[0][:10] if row else None
+        today = data.get("today") or _b25b_date.today().isoformat()
+        days_ago = None
+        if checked_on:
+            days_ago = (_b25b_date.fromisoformat(today) - _b25b_date.fromisoformat(checked_on)).days
+        return {"status": "OK", "doc_id": data["doc_id"], "current_to": found["current_to"],
+                "source_url": found["source_url"], "checked_on": checked_on, "days_since_checked": days_ago,
+                "line": f"Current to {found['current_to']}, checked on {checked_on} "
+                        f"({days_ago} days ago)." if checked_on else
+                        f"Current to {found['current_to']}; when it was checked is NOT RECORDED."}
+    if op == "deadline_rule_record":
+        import uclrcde_law_math as law_math
+
+        return law_math.record_deadline_rule(db, data["entry"], data["written_by"])
+    if op == "deadline_rule_sign":
+        import uclrcde_law_math as law_math
+
+        return law_math.sign_deadline_rule(db, data["deadline_id"], data["version"],
+                                           data["signed_by"], data["signed_on"])
+    if op == "deadline_rules":
+        rules = []
+        with closing(_open(db)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deadline_rules'").fetchone():
+                signed = {}
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lc1_signatures'").fetchone():
+                    signed = {(row[0], row[1]): (row[2], row[3]) for row in conn.execute(
+                        "SELECT item_id, version, signed_by, signed_on FROM lc1_signatures "
+                        "WHERE item_type = 'deadline'")}
+                rules = [{"deadline_id": row[0], "version": row[1], "rule_citation": row[2],
+                          "status": "SIGNED" if (row[0], row[1]) in signed else "NOT CHECKED",
+                          "signed_by": signed.get((row[0], row[1]), (None, None))[0],
+                          "signed_on": signed.get((row[0], row[1]), (None, None))[1]}
+                         for row in conn.execute(
+                             "SELECT deadline_id, version, rule_citation FROM deadline_rules "
+                             "ORDER BY deadline_id, version")]
+        return {"rules": rules}
+    if op == "conflict_start":
+        import uclrcde_oracle_engine as engine
+
+        _b25b_gate(db, case, data, write=True)
+        return engine.start_fact_intake(db, case, data["questions"])
+    if op == "conflict_add_fact":
+        import uclrcde_oracle_engine as engine
+
+        _b25b_gate(db, case, data, write=True)
+        _b25b_ensure_conflicts(db)
+        intake_id = data["intake_id"]
+        with closing(_open(db)) as conn:
+            owner = conn.execute("SELECT case_id FROM intake_sessions WHERE intake_id = ?",
+                                 (intake_id,)).fetchone()
+        if owner is None or owner[0] != case:
+            raise ValueError("That intake belongs to another case.")
+        result = engine.add_intake_fact(db, intake_id, data["fact"])
+        new_id = result["fact_id"]
+        with closing(_open(db)) as conn:
+            earlier = conn.execute(
+                "SELECT fact_id, text FROM intake_facts WHERE intake_id = ? AND fact_id < ? ORDER BY fact_id",
+                (intake_id, new_id)).fetchall()
+            new_text = conn.execute("SELECT text FROM intake_facts WHERE fact_id = ?", (new_id,)).fetchone()[0]
+        engine_kinds = {flag["other_fact_id"]: flag["kind"] for flag in result.get("flags", [])}
+        flags = []
+        with closing(_open(db)) as conn, conn:
+            for other_id, other_text in earlier:
+                kind = _b25b_front_check(new_text, other_text) or engine_kinds.get(other_id)
+                if kind is None or kind == "REPEAT":
+                    if kind == "REPEAT":
+                        flags.append({"kind": "REPEAT", "other_fact_id": other_id, "conflict_id": None})
+                    continue
+                cursor = conn.execute(
+                    "INSERT INTO b25_conflicts (case_id, intake_id, fact_id, other_fact_id, kind) "
+                    "VALUES (?, ?, ?, ?, ?)", (case, intake_id, new_id, other_id, kind))
+                flags.append({"kind": kind, "other_fact_id": other_id, "conflict_id": cursor.lastrowid})
+        return {"fact_id": new_id, "flags": flags,
+                "conflicts": [row for row in _b25b_conflict_rows(db, case, intake_id)
+                              if row["side_a"]["fact_id"] == new_id]}
+    if op == "conflict_list":
+        _b25b_gate(db, case, data)
+        return {"conflicts": _b25b_conflict_rows(db, case, data["intake_id"])}
+    if op == "conflict_mark":
+        _b25b_gate(db, case, data, write=True)
+        mark = data.get("mark")
+        if mark not in _B25B_MARKS:
+            raise ValueError("Mark the conflict explained, disputed, misread or still_open.")
+        _b25b_ensure_conflicts(db)
+        with closing(_open(db)) as conn, conn:
+            changed = conn.execute(
+                "UPDATE b25_conflicts SET mark = ?, marked_by = ?, marked_at = ? "
+                "WHERE conflict_id = ? AND case_id = ?",
+                (mark, str(data.get("marked_by") or "person"), _b25b_now(), data["conflict_id"], case)).rowcount
+        if not changed:
+            raise ValueError("No conflict with that ID in this case.")
+        return {"conflict_id": data["conflict_id"], "mark": mark,
+                "note": "Marked by a person. The two facts were not merged and no winner was picked."}
+    if op in ("privacy_check", "privacy_release", "privacy_redact"):
+        import uclrcde_privacy as privacy
+
+        settings = privacy.load_privacy_settings(data.get("settings_json") or "{}")
+        if op == "privacy_redact":
+            _b25b_gate(db, case, data)
+            return privacy.build_redacted_copy(data["text"], settings, data.get("keep_kinds") or [])
+        if op == "privacy_check":
+            _b25b_gate(db, case, data, write=True)
+            found = privacy.find_personal_information(data["text"], settings)
+            recorded = privacy.record_release_request(
+                db, case, {"what": data.get("what") or "Ask packet", "destination": "manual sending",
+                           "text": data["text"]}, settings, data.get("at") or _b25b_now())
+            return {**recorded, "findings": found["findings"]}
+        _b25b_gate(db, case, data, write=True)
+        return privacy.decide_release(
+            db, data["request_id"],
+            {"decision": "RELEASE", "reviewed_by": data["reviewed_by"],
+             "accept_findings": bool(data.get("accept_findings")), "at": data.get("at") or _b25b_now()},
+            data["text"])
+    if op in ("spine_add_thread", "spine_add_row", "spine_thread", "spine_summary_check"):
+        import uclrcde_case_spine as spine
+
+        if op == "spine_add_thread":
+            _b25b_gate(db, case, data, write=True)
+            return spine.add_thread(db, case, data["thread_id"], data["kind"], data["title"])
+        if op == "spine_add_row":
+            _b25b_gate(db, case, data, write=True)
+            return spine.add_timeline_row(db, case, data["row"])
+        if op == "spine_thread":
+            _b25b_gate(db, case, data)
+            view = spine.thread_view(db, case, data["thread_id"])
+            with closing(_open(db)) as conn:
+                rows = conn.execute(
+                    "SELECT row_id, verbatim_quote, source_ref FROM spine_rows WHERE case_id = ?",
+                    (case,)).fetchall()
+            quotes = {row[0]: {"verbatim_quote": row[1], "source_ref": row[2]} for row in rows}
+            view = {**view, "rows": [{**row, **quotes.get(row["row_id"], {})} for row in view["rows"]]}
+            return view
+        _b25b_gate(db, case, data)
+        return spine.check_spine_summary(db, case, data["summary"])
+    if op == "route_load":
+        import uclrcde_procedure as procedure
+        import uclrcde_ui_route as route
+        import uclrcde_law_math as law_math
+
+        _b25b_gate(db, case, data, write=True)
+        loaded_map = procedure.record_procedure_map(db, data["map_json"])
+        notes = route.record_route_notes(db, data["notes_json"]) if data.get("notes_json") else None
+        deadlines = [law_math.record_deadline_rule(db, item["entry"], item["written_by"])
+                     for item in data.get("deadline_rules") or []]
+        return {"status": "NOT CHECKED", "map": loaded_map, "notes": notes, "deadline_rules": deadlines,
+                "line": "Loaded. The steps, notes, forms and deadline rules are all NOT CHECKED "
+                        "until a lawyer signs them."}
+    if op == "route_service_proof":
+        import uclrcde_ui_route as route
+
+        _b25b_gate(db, case, data, write=True)
+        return route.record_service_proof(db, case, data["map_id"], data["proof"],
+                                          data.get("at") or _b25b_now())
+    if op in ("backup_record", "backup_test"):
+        import uclrcde_backup as backup
+
+        settings = backup.load_backup_settings(data["settings_json"])
+        if op == "backup_record":
+            return backup.record_folder_fingerprints(db, data["place"], data["folder"], settings,
+                                                     data.get("at") or _b25b_now())
+        result = backup.check_backup_copy(db, data["manifest_id"], data["place"], data["copy_folder"],
+                                          settings, data.get("at") or _b25b_now())
+        return {**result, "button_live": False,
+                "button_note": "The one-tap 'Test my backup' button goes live with job 6. "
+                               "The check itself is wired and just ran."}
+    if op in ("case_owner", "case_grant"):
+        import uclrcde_database as database
+
+        return database.record_case_role(db, {"case_id": case, "person": data["person"],
+                                              "role": "OWNER" if op == "case_owner" else data["role"],
+                                              "granted_by": data.get("granted_by") or data["person"],
+                                              "at": data.get("at") or _b25b_now()})
+    import uclrcde_database as database
+
+    _b25b_gate(db, case, data)
+    return database.run_read_only_view(db, case, data["person"], data["query"],
+                                       data.get("at") or _b25b_now())
+
+
+def _app_action(config: dict, method: str, action: str, query: dict, body: dict | None) -> dict:
+    """B25 job 5b layer: a new case may name its owner in the same request
+    (owner_person / owner_at ride along and are taken out before the
+    previous layer's exact-keys check); the owner is recorded when the case
+    starts (row 1b). Every other action is unchanged."""
+    if action != "cases/new" or not isinstance(body, dict) or "owner_person" not in body:
+        return _B25B_PREV_APP_ACTION(config, method, action, query, body)
+    body = dict(body)
+    owner = body.pop("owner_person")
+    at = body.pop("owner_at", None) or _b25b_now()
+    reply = _B25B_PREV_APP_ACTION(config, method, action, query, body)
+    if reply.get("http_status") != 200 or not isinstance(owner, str) or not owner.strip():
+        return reply
+    try:
+        result = json.loads(reply["body"])
+        import uclrcde_database as database
+
+        recorded = database.record_case_role(
+            config["db_path"], {"case_id": result["matter_id"], "person": owner.strip(),
+                                "role": "OWNER", "granted_by": owner.strip(), "at": at})
+        result = {**result, "owner": recorded}
+    except (ValueError, KeyError) as error:
+        result = {**result, "owner": {"status": "REFUSED", "reason": str(error)}}
+    encoded = json.dumps(result)
+    body_out = reply["body"]
+    return {**reply, "body": encoded.encode("utf-8") if isinstance(body_out, bytes) else encoded}
+
+
+def handle_legal_request(config: dict, request: dict, handlers: dict | None = None) -> dict:
+    """B25 job 5b layer: the first request the app answers loads the shipped
+    BC court-day table for its database. Everything else is unchanged."""
+    if isinstance(config, dict) and config.get("db_path"):
+        _b25b_load_bc_court_days(config["db_path"])
+    return _B25B_PREV_HANDLE(config, request, handlers)
+
+
+def run_legal_server(config: dict, host: str = "127.0.0.1", port: int = 8530,
+                     ready_event=None) -> None:
+    """B25 job 5b layer: starting the app loads the shipped BC court-day
+    table first. Everything else is unchanged."""
+    if isinstance(config, dict) and config.get("db_path"):
+        _b25b_load_bc_court_days(config["db_path"])
+    return _B25B_PREV_SERVER(config, host, port, ready_event)
