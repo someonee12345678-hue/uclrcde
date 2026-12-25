@@ -488,3 +488,69 @@ def handle_screen_request(config: dict, request: dict) -> dict:
     except ValueError as error:
         return _reply(400, {"status": "ERROR", "reason": str(error)})
     return _reply(200, result)
+
+
+# ---------------------------------------------------------------- B25 job 4: finished Word documents (apccs #600)
+# Existing bytes above are unchanged; this later definition replaces the earlier one when the module loads.
+# New addresses on the forms screen: POST /save_docx (finished or draft Word, read back before hand-over),
+# GET /print_document (the full-size Letter page the phone's Print turns into a PDF), GET /versions,
+# GET /open_version (never writes) and POST /restore (bringing a version back makes a new version).
+
+_B25D_PREV_HANDLE = handle_screen_request
+
+
+def _b25d_filled_id(value: object) -> int:
+    """Inputs: a query value. Outputs: the fill id. Errors: FM_UNKNOWN_FILL unless it is digits only."""
+    if not isinstance(value, str) or not value.isascii() or not value.isdigit():
+        raise _bad("FM_UNKNOWN_FILL", "the fill id is digits only")
+    return int(value)
+
+
+def _b25d_docx_reply(result: dict) -> dict:
+    """Inputs: a saved or opened document. Outputs: its JSON-ready form (bytes as base64). Errors: none."""
+    import base64
+
+    return {"file_name": result["file_name"], "docx_base64": base64.b64encode(result["docx_bytes"]).decode("ascii"),
+            "docx_sha256": result["docx_sha256"], "draft": result.get("draft", False),
+            "failed": result.get("failed", []), "version": result["version"]}
+
+
+def handle_screen_request(config: dict, request: dict) -> dict:
+    """Answer one request under /api/legal/forms/, including the B25 job 4 document addresses.
+
+    Inputs and outputs: as the earlier handle_screen_request, plus POST /save_docx with body
+    {"filled_id", "at", "approved", "draft", "quotes", "cases", "lawyer_reviewed_by"},
+    GET /print_document and /open_version with query {"filled_id"}, GET /versions with
+    query {"case_id", "form_id"}, and POST /restore with body {"filled_id", "at"}.
+    Errors: none raised for bad input; a refused save is a 400 whose reason names the failed checks.
+    """
+    import uclrcde_document as document
+
+    db = config["db_path"]
+    method, path = request.get("method"), request.get("path")
+    routes = {("POST", "/save_docx"), ("GET", "/print_document"), ("GET", "/versions"),
+              ("GET", "/open_version"), ("POST", "/restore")}
+    if (method, path) not in routes:
+        return _B25D_PREV_HANDLE(config, request)
+    try:
+        if path == "/save_docx":
+            body = _body_of(request, ("filled_id", "at", "approved", "draft", "quotes", "cases", "lawyer_reviewed_by"))
+            saved = document.save_document(db, body["filled_id"], body["at"], draft=body["draft"] is True,
+                                           approved=body["approved"] is True, quotes=body["quotes"] or (),
+                                           cases=body["cases"] or (), lawyer_reviewed_by=body["lawyer_reviewed_by"])
+            result = _b25d_docx_reply(saved)
+        elif path == "/print_document":
+            filled_id = _b25d_filled_id(_query_of(request, ("filled_id",))["filled_id"])
+            result = document.build_print_document(db, filled_id)
+        elif path == "/versions":
+            query = _query_of(request, ("case_id", "form_id"))
+            result = document.list_document_versions(db, query["case_id"], query["form_id"])
+        elif path == "/open_version":
+            filled_id = _b25d_filled_id(_query_of(request, ("filled_id",))["filled_id"])
+            result = _b25d_docx_reply(document.open_document_version(db, filled_id))
+        else:
+            body = _body_of(request, ("filled_id", "at"))
+            result = document.restore_document_version(db, body["filled_id"], body["at"])
+    except ValueError as error:
+        return _reply(400, {"status": "ERROR", "reason": str(error)})
+    return _reply(200, result)
