@@ -15,7 +15,7 @@
     return result;
   };
   const workspace = (op, data = {}) => api("app/workspace", {op, case_id:el("matter").value, ...data});
-  const STATUSES = ["VERIFIED", "NEEDS VALIDATION", "CAN'T ANSWER", "NOT CHECKED", "NOT RECORDED", "SUPERSEDED"];
+  const STATUSES = ["STATED BY YOU", "VERIFIED", "NEEDS VALIDATION", "CAN'T ANSWER", "NOT CHECKED", "NOT RECORDED", "SUPERSEDED"];
   function badge(text) {
     const found = STATUSES.find(s => String(text).toUpperCase().includes(s));
     if (!found) return null;
@@ -23,7 +23,9 @@
     const mark = node("strong", found);
     mark.classList.add("badge");
     const why = node("details");
-    why.append(node("summary", "why"), node("p", "This label comes from the engine's own record for this part of your case. Tap a part in Prepare to see what is behind it."));
+    why.append(node("summary", "why"), node("p", found === "STATED BY YOU"
+      ? "You typed this. No document in the app shows it yet."
+      : "This label comes from the engine's own record for this part of your case. Tap a part in Prepare to see what is behind it."));
     wrap.append(mark, why);
     return wrap;
   }
@@ -328,8 +330,22 @@
     for (const card of cards.cards || []) {
       const item = document.createElement("article");
       const head = document.createElement("strong");
-      head.textContent = card.title || card.card_id || "Court AI rules";
+      const court = {bc_provincial:"BC Provincial Court", civil_resolution_tribunal:"Civil Resolution Tribunal"}[card.id];
+      head.textContent = (court || card.title || card.id || "Court") + ": rules for using AI";
       item.append(head);
+      for (const point of card.points || []) {
+        const line = document.createElement("p");
+        line.textContent = point;
+        item.append(line);
+      }
+      if (card.source_url) {
+        const link = document.createElement("a");
+        link.href = card.source_url;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = "Read it on the court's own page (checked " + card.checked_date + ")";
+        item.append(link);
+      }
       box.append(item);
     }
   }
@@ -358,4 +374,22 @@
   const observer = new MutationObserver(syncMatter);
   observer.observe(picker, {childList:true});
   observer.observe(screens, {childList:true, subtree:true});
+})();
+
+// B25: a screen writes its message at the top of a long panel, out of sight of the button just tapped.
+// Show the newest message above the tabs too, until the next tap or a tap on the message.
+(() => {
+  const bar = document.createElement("p");
+  bar.id = "said";
+  bar.setAttribute("role", "alert");
+  document.body.append(bar);
+  bar.addEventListener("click", () => { bar.textContent = ""; });
+  document.addEventListener("click", e => { if (e.target !== bar) bar.textContent = ""; }, true);
+  new MutationObserver(records => {
+    for (const record of records) {
+      const line = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+      const status = line && line.closest('[role="status"]');
+      if (status && status.textContent) bar.textContent = status.textContent;
+    }
+  }).observe(document.getElementById("screens"), {childList:true, subtree:true, characterData:true});
 })();

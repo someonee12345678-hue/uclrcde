@@ -351,5 +351,57 @@ class UclrcdeBatchUI4Tests(unittest.TestCase):
         self.assertEqual(done["http_status"], 200)
 
 
+class UclrcdeBatchB25UrgentTests(unittest.TestCase):
+    """B25 job 1: the urgent-help check answers on a fresh install, before any court route exists."""
+
+    QUIET = {"liberty": "NO", "children": "NO", "contempt": "NO", "strike": "NO"}
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Print the batch canary line once. Inputs: none. Outputs: none. Errors: none."""
+        print("Canary check: B25 urgent -> always answered")
+
+    def setUp(self) -> None:
+        """Make a fresh database with one made-up matter and no map. Inputs: none. Outputs: none. Errors: none."""
+        temp = tempfile.TemporaryDirectory(prefix="uclrcde_b25_")
+        self.addCleanup(temp.cleanup)
+        self.db = str(Path(temp.name) / "synthetic.db")
+        core.init_uclrcde_db_and_register_matter(self.db, MATTER, "Made-up matter", "BC", "Small Claims", "APPLICANT")
+
+    def _screen(self, map_id: str, **answers) -> tuple:
+        """Send the check through the screen. Inputs: a map id and changed answers. Outputs: status and body. Errors: none."""
+        reply = route.handle_screen_request({"db_path": self.db}, {"method": "POST", "path": "/urgent", "query": {}, "body": {
+            "case_id": MATTER, "map_id": map_id, "answers": {**self.QUIET, **answers}, "today": "2026-12-25", "settings": {}}})
+        return reply["http_status"], json.loads(reply["body"])
+
+    def test_b25_2a_every_urgent_sign_is_answered_without_a_route(self) -> None:
+        """YES and NOT_SURE are both flagged. Inputs: none. Outputs: none. Errors: none."""
+        for map_id in ("", "MAP-SYNTH-NONE"):
+            for key in self.QUIET:
+                for value in ("YES", "NOT_SURE"):
+                    status, body = self._screen(map_id, **{key: value})
+                    self.assertEqual((status, body["level"], body["deadlines_checked"]), (200, "URGENT", False))
+                    self.assertTrue(body["line"].startswith(route.URGENT_YES_LINE))
+                    self.assertIn("NOT CHECKED", body["line"])
+
+    def test_b25_2b_no_sign_still_says_deadlines_were_not_checked(self) -> None:
+        """Four times NO never sounds like an all-clear. Inputs: none. Outputs: none. Errors: none."""
+        status, body = self._screen("")
+        self.assertEqual((status, body["level"], body["flags"]), (200, "NONE", []))
+        self.assertIn("NOT CHECKED", body["line"])
+
+    def test_b25_2c_bad_input_is_still_refused(self) -> None:
+        """A bad answer and an unknown matter are refused. Inputs: none. Outputs: none. Errors: none."""
+        self.assertEqual(self._screen("", liberty="MAYBE")[0], 400)
+        with self.assertRaisesRegex(ValueError, "RT_UNKNOWN_MATTER"):
+            route.check_urgent_help(self.db, "MATTER-SYNTH-NONE", "", self.QUIET, "2026-12-25", {})
+
+    def test_b25_2d_with_a_route_deadlines_are_still_checked(self) -> None:
+        """The earlier check runs unchanged when a map exists. Inputs: none. Outputs: none. Errors: none."""
+        procedure.record_procedure_map(self.db, _map_json())
+        status, body = self._screen(MAP_ID, contempt="YES")
+        self.assertEqual((status, body["level"], body["deadlines_checked"]), (200, "URGENT", True))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

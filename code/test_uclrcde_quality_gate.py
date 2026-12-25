@@ -162,6 +162,60 @@ class QuoteFixTests(unittest.TestCase):
         self.assertNotEqual(changed["status"], "MATCH")
 
 
+class UclrcdeBatchB25GateTests(unittest.TestCase):
+    """B25 job 1: the live gate, tested on the packet the Ask screen really makes, not on a hand-made one."""
+
+    RULE = "A defendant must file a reply within 14 days after being served.\nA late reply needs the leave of the registrar."
+    QUOTE = "A defendant must file a reply within 14 days after being served."
+
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: B25 gate -> no quote, no answer")
+
+    def setUp(self):
+        import uclrcde_ui as ui
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = str(Path(tmp.name) / "case.sqlite3")
+        core.init_uclrcde_db_and_register_matter(db, "MATTER-SYNTH-1", "Roe v Doe", "BC", "Small Claims", "DEFENDANT")
+        core.ingest_and_lock_legal_source_document(db, "MATTER-SYNTH-1", "RULE-SYNTH-1", "Made-up rule", self.RULE, "MADE_UP")
+        self.db = db
+        self.ask = lambda op, **data: ui._workspace({"db_path": db}, {"op": op, "case_id": "MATTER-SYNTH-1", **data})
+        self.request = {"revision": self.ask("prepare")["revision"], "question": "How long do I have?",
+                        "phrases": ["must file a reply within 14 days"]}
+        self.pinpoint = self.ask("preview", **self.request)["passages"][0]["pinpoint"]
+
+    def _gate(self, says, words):
+        reply = json.dumps({"claims": [{"says": says, "source": 1, "exact_words": words, "pinpoint": self.pinpoint}],
+                            "not_in_my_files": [], "missing_from_document": [], "rules_version_used": ""})
+        return self.ask("gate_check", **self.request, reply=reply, reply2=reply, on_date="2026-12-25")["gate"]
+
+    def test_b25_1a_real_packet_pinpoint_names_no_paragraph(self):
+        self.assertRegex(self.pinpoint, r"^line \d+, characters")
+
+    def test_b25_1b_true_quote_opens(self):
+        self.assertEqual(self._gate("A reply is due within 14 days.", self.QUOTE)["status"], "OPEN")
+
+    def test_b25_1c_invented_and_changed_quotes_close(self):
+        for words in ("A reply is always due within 14 days of the hearing.", self.QUOTE.replace("must", "may")):
+            result = self._gate("A reply is due within 14 days.", words)
+            self.assertEqual(result["status"], "CLOSED", words)
+            self.assertNotIn("answer", result)
+
+    def test_b25_1d_claim_without_a_quote_closes(self):
+        for words in ("", "   ", None):
+            self.assertEqual(self._gate("You do not have to reply at all.", words)["status"], "CLOSED", repr(words))
+
+    def test_b25_1e_broken_checker_closes_the_gate(self):
+        from unittest import mock
+
+        with mock.patch.object(gate, "_check_numbers", side_effect=RuntimeError("made-up fault")):
+            result = self._gate("A reply is due within 14 days.", self.QUOTE)
+        self.assertEqual(result["status"], "CLOSED")
+        self.assertIn("checker down", [item["check"] for item in result["failed"]])
+
+
 if __name__ == "__main__":
     print("Canary check: B22 gate -> closed")
     unittest.main(verbosity=2)
