@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open your case — UCLRCDE</title>
+<link rel="stylesheet" href="/app2.css">
+</head>
+<body>
+<main>
+<h1>Open your case</h1>
+<p id="notice">Notice: this is procedural legal information, not legal advice. Check every step and deadline against the court's own rules, and speak to a lawyer, duty counsel or legal aid where you can.</p>
+<p>This case database is encrypted. Type its passphrase to open it. The passphrase stays on this device and is never written down by the app.</p>
+<p id="vault-line" role="status"></p>
+<label for="passphrase">Passphrase</label>
+<input id="passphrase" type="password" autocomplete="current-password">
+<button id="unlock" type="button">Open my case</button>
+<p>Practice mode: use made-up details only, until a case here has been encrypted, opened with the passphrase, backed up and restored once.</p>
+</main>
+<script src="/vault.js"></script>
+</body>
+</html>

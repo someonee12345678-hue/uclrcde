@@ -52,3 +52,43 @@ def main(argv: list[str] | None = None) -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def practice_notice_for(database) -> str:
+    """The practice line is lifted only when the database on disk is encrypted."""
+    import uclrcde_vault as vault
+
+    if vault.is_encrypted_database(database):
+        return "Encrypted case database: the practice-only line is lifted for this workspace."
+    return PRACTICE_NOTICE
+
+
+# ---------------------------------------------------------------- B25 job 6 (apccs #602, step 9)
+# Practice mode stays on until a case on this workspace has been encrypted,
+# opened with the passphrase, backed up and restored once: the lift above is
+# not enough on its own. The proof of the backup-and-restore cycle is a PASS
+# entry in the workspace's add-only backup manifest (backups_shared/
+# manifest.jsonl, written only after a snapshot passes its restore test).
+
+_B25_PREV_PRACTICE_NOTICE_FOR = practice_notice_for
+
+
+def practice_notice_for(database) -> str:
+    """The practice line, lifted only after the full encrypt-open-backup-restore cycle.
+
+    Inputs: the workspace database path. Outputs: the lifted line when the
+    database is encrypted and its workspace manifest holds a PASS snapshot
+    entry; otherwise PRACTICE_NOTICE. Errors: none; any unreadable manifest
+    keeps practice mode on."""
+    lifted = _B25_PREV_PRACTICE_NOTICE_FOR(database)
+    if lifted == PRACTICE_NOTICE:
+        return lifted
+    try:
+        import uclrcde_syncthing as syncthing
+
+        entries = syncthing.read_manifest(Path(database).resolve().parent)
+    except Exception:
+        return PRACTICE_NOTICE
+    if any(entry.get("status") == "PASS" for entry in entries):
+        return lifted
+    return PRACTICE_NOTICE

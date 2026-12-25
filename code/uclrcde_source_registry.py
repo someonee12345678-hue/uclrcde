@@ -2373,3 +2373,53 @@ def _clean_copy_members(repo: Path) -> list[Path]:
             raise ValueError("The local Ask guide must be a regular file.")
         members.append(guide)
     return members
+
+
+# ---------------------------------------------------------------- B25 job 6 (apccs #602, step 6)
+# Existing bytes above are unchanged. Three places in this module opened the
+# database file directly with sqlite3 in read-only mode, which can never open
+# a SQLCipher vault. They now go through the one opener in uclrcde_core,
+# which uses the vault (with the passphrase remembered for this process)
+# when the file is encrypted and a plain connection when it is not.
+
+def _b25_open_registry_db(db_path):
+    """Open the registry database through the one core opener.
+
+    Inputs: a database path. Outputs: an open connection (read queries only
+    are run on it by the callers below). Errors: ValueError in plain words
+    when an encrypted database has no remembered passphrase."""
+    return open_uclrcde_db(db_path)
+
+
+def _recorded_vaults(db_path):
+    if db_path is None:
+        return ()
+    try:
+        database = Path(db_path).resolve()
+        if not database.is_file():
+            return ()
+        with closing(_b25_open_registry_db(db_path)) as conn:
+            if not _vault_table_exists(conn, "source_key_vaults"):
+                return ()
+            query = "SELECT vault_path FROM source_key_vaults AS saved"
+            if _vault_table_exists(conn, "source_key_vault_retirements"):
+                query += (
+                    " WHERE NOT EXISTS (SELECT 1 FROM source_key_vault_retirements AS retired"
+                    " WHERE retired.vault_path = saved.vault_path)"
+                )
+            return tuple(Path(row[0]) for row in conn.execute(query))
+    except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+        raise ValueError("The registry's saved vault paths could not be read.") from None
+
+
+def _retired_source_vaults(db_path):
+    if db_path is None:
+        return ()
+    database = Path(db_path).resolve()
+    if not database.is_file():
+        return ()
+    with closing(_b25_open_registry_db(db_path)) as conn:
+        if not _vault_table_exists(conn, "source_key_vault_retirements"):
+            return ()
+        rows = conn.execute("SELECT vault_path FROM source_key_vault_retirements ORDER BY retired_at, vault_path")
+        return tuple(Path(row[0]) for row in rows)
