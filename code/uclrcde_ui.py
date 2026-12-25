@@ -1452,3 +1452,80 @@ def _make_handler(config: dict, handlers: dict):
             self.connection.sendall(data)
 
     return B25UploadHandler
+
+
+# ---------------------------------------------------------------- B25 job 3: the claim gate behind Ask (apccs #599)
+# Existing bytes above are unchanged. gate_check now also runs the claim
+# gates last: the result carries "claim_gate", a fixed-table "label" and a
+# "display" (exact words first, plain reading under them, marked
+# "meaning not checked" until the claim gate opens). When the person
+# supplies the claim-gate context (the two AI companies and their side-by-
+# side yes), a closed claim gate also closes the Ask gate, so one door
+# decides the reading. New ops: keep_answer (saves an opened answer with
+# uclrcde_oracle.save_verified_note), split_status, write_work and
+# read_locked for the locked/ + work/ split.
+
+_B25C_PREV_WORKSPACE = _workspace
+
+
+def _b25c_context(data: dict) -> dict:
+    """Claim-gate context from a gate_check request. Inputs: the request
+    data. Outputs: the context dict for uclrcde_claim_gate.gate_answer."""
+    return {"companies": [data.get("company"), data.get("second_company")],
+            "company": data.get("company"), "second_company": data.get("second_company"),
+            "person_confirmed": data.get("person_confirmed") is True,
+            "second_reader_objections": data.get("second_reader_objections") or [],
+            "label": data.get("label")}
+
+
+def _b25c_has_context(data: dict) -> bool:
+    return any(data.get(key) not in (None, "", []) for key in
+               ("company", "second_company", "person_confirmed", "second_reader_objections", "label"))
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B25 job 3 layer: claim gate on gate_check, keep_answer, and the split ops."""
+    op = data.get("op")
+    if op == "split_status":
+        import uclrcde_claim_gate as claim_gate
+
+        return claim_gate.split_status(_b25_workspace_dir(config))
+    if op == "write_work":
+        import uclrcde_claim_gate as claim_gate
+
+        return claim_gate.write_work(_b25_workspace_dir(config), data["name"], data["text"])
+    if op == "read_locked":
+        import uclrcde_claim_gate as claim_gate
+
+        found = claim_gate.read_locked(_b25_workspace_dir(config), data["name"])
+        return {key: value for key, value in found.items() if key != "data"}
+    if op == "keep_answer":
+        import uclrcde_claim_gate as claim_gate
+
+        preview = _B25C_PREV_WORKSPACE(config, {**data, "op": "preview"})
+        if not preview.get("preview"):
+            raise ValueError(preview.get("reason") or preview.get("status") or "Preview the packet first.")
+        packet = {"passages": preview["passages"], "package_text": preview["preview"]}
+        answers = [data.get("reply") or "", data.get("reply2") or ""]
+        return claim_gate.keep_answer(config["db_path"], data["case_id"], packet, answers,
+                                      data.get("on_date") or None, _b25c_context(data),
+                                      confirmed_by=str(data.get("confirmed_by") or ""))
+    if op != "gate_check":
+        return _B25C_PREV_WORKSPACE(config, data)
+    result = _B25C_PREV_WORKSPACE(config, data)
+    import uclrcde_claim_gate as claim_gate
+
+    packet = {"passages": result["passages"]}
+    answers = [data.get("reply") or "", data.get("reply2") or ""]
+    claim_result = claim_gate.gate_answer(config["db_path"], packet, answers,
+                                          data.get("on_date") or None, _b25c_context(data))
+    gate = result["gate"]
+    gate["claim_gate"] = claim_result
+    gate["label"] = claim_result["label"]
+    gate["display"] = claim_result["display"]
+    gate["meaning_checked"] = claim_result["meaning_checked"]
+    if _b25c_has_context(data) and claim_result["status"] == "CLOSED" and gate.get("status") == "OPEN":
+        gate["status"] = "CLOSED"
+        gate["failed"] = gate.get("failed", []) + claim_result["failed"]
+        gate.pop("answer", None)
+    return result

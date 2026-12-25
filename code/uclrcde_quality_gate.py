@@ -382,3 +382,22 @@ def gate_answer(db_path, packet, answers, on_date=None):
     failed = broken + result.get("failed", [])
     return {"status": "CLOSED", "failed": failed, "correction_message": _correction_message(failed),
             "controls_failed": result["controls_failed"]}
+
+
+# ---------------------------------------------------------------- B25 job 3: the claim gate runs last (apccs #599)
+# Existing bytes above are unchanged. The quality gate above decides whether
+# the exact words may be shown. The claim gate (uclrcde_claim_gate) then
+# decides whether the plain reading of those words may be shown as
+# meaning-checked: one door for the reading, decided last.
+
+def gate_answer_with_claims(db_path, packet, answers, on_date=None, context=None):
+    """Quality gate first, claim gates last. Outputs: the quality result
+    plus "claim_gate", its fixed "label" and its "display" (exact words
+    first, the plain reading under them, marked 'meaning not checked'
+    until the claim gate opens)."""
+    import uclrcde_claim_gate as claim_gate
+
+    result = gate_answer(db_path, packet, answers, on_date)
+    claim_result = claim_gate.gate_answer(db_path, packet, answers, on_date, context)
+    return {**result, "claim_gate": claim_result, "label": claim_result["label"],
+            "display": claim_result["display"], "meaning_checked": claim_result["meaning_checked"]}
