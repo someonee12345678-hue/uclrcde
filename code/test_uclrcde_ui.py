@@ -814,5 +814,124 @@ class UclrcdeBatchB25IntakeTests(unittest.TestCase):
             self.assertIn(needle, script)
 
 
+class UclrcdeBatchB25ConnectATests(unittest.TestCase):
+    """B25 job 5a (apccs #601): passage search, evidence links, document cards,
+    custody compare and the scanned-page check, wired to the page. Made-up data only."""
+
+    CASE = "MATTER-SYNTH-0001"
+    OTHER = "MATTER-SYNTH-0002"
+    DOC1 = "The lantern stood beside the made-up orchard gate.\n\nThe notice arrived on 2026-11-03."
+    DOC2 = "A second made-up paper about the orchard gate.\n\nThe fence was not fixed."
+    CARD = {"doc_type": "letter", "court": "Made-Up Registry", "jurisdiction": "BC",
+            "author_or_deponent": "Jane Roe", "date_received": "2026-01-05", "source": "me",
+            "text_status": "typed", "pages": 1}
+
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: B25 connect A -> papers linked, searched, compared", flush=True)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="uclrcde_b25_5a_")
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.db = str(root / "synthetic.db")
+        self.config = {"db_path": self.db, "ui_dir": str(Path(__file__).resolve().parents[1] / "ui"),
+                       "port": PORT, "workspace_dir": str(root / "workspace")}
+        core.init_uclrcde_db_and_register_matter(self.db, self.CASE, "Made-up orchard case", "BC", "Small Claims", "APPLICANT")
+        core.init_uclrcde_db_and_register_matter(self.db, self.OTHER, "Made-up other case", "BC", "Small Claims", "APPLICANT")
+        core.ingest_and_lock_legal_source_document(self.db, self.CASE, "DOC-SYNTH-1", "Made-up letter", self.DOC1, "OWN_CASE")
+        core.ingest_and_lock_legal_source_document(self.db, self.CASE, "DOC-SYNTH-2", "Made-up reply", self.DOC2, "OWN_CASE")
+        core.ingest_and_lock_legal_source_document(self.db, self.OTHER, "DOC-SYNTH-9", "Made-up other paper",
+                                                   "The other case mentions a lantern too.", "OWN_CASE")
+
+    def page(self, data, case=None):
+        body = {"case_id": case or self.CASE, **data}
+        reply = ui.handle_legal_request(self.config, _request("POST", "/api/legal/app/workspace", body))
+        return reply["http_status"], json.loads(reply["body"])
+
+    def test_601a_paper_is_indexed_when_added_and_search_finds_it(self):
+        status, added = self.page({"op": "add_paper_text", "text": "A paper about a purple wheelbarrow.",
+                                   "title": "wheelbarrow note", "filename": "wheelbarrow.txt"})
+        self.assertEqual(status, 200, added)
+        self.assertEqual(added["passage_index"]["status"], "INDEXED", added)
+        status, found = self.page({"op": "passage_search", "query": "purple wheelbarrow"})
+        self.assertEqual(status, 200, found)
+        self.assertEqual([hit["doc_id"] for hit in found["results"]], [added["doc_id"]])
+        status, bad = self.page({"op": "passage_search", "query": "  "})
+        self.assertEqual(status, 400, bad)
+
+    def test_601a_uploaded_paper_is_indexed_when_added(self):
+        reply = ui.handle_legal_request(self.config, _request(
+            "POST", "/api/legal/app/upload", b"A paper about a silver trowel.",
+            **{"X-Case-Id": self.CASE, "X-File-Name": "trowel.txt", "X-Plain-Title": "trowel note"}))
+        self.assertEqual(reply["http_status"], 200, reply["body"])
+        added = json.loads(reply["body"])
+        self.assertEqual(added["passage_index"]["status"], "INDEXED", added)
+        status, found = self.page({"op": "passage_search", "query": "silver trowel"})
+        self.assertEqual([hit["doc_id"] for hit in found["results"]], [added["doc_id"]])
+
+    def test_601a_search_never_shows_another_cases_paper(self):
+        self.page({"op": "add_paper_text", "text": "A paper about a purple wheelbarrow.",
+                   "title": "wheelbarrow note", "filename": "wheelbarrow.txt"})
+        status, found = self.page({"op": "passage_search", "query": "lantern"}, case=self.OTHER)
+        self.assertEqual(status, 200, found)
+        self.assertEqual(found["results"], [])
+        status, found = self.page({"op": "passage_search", "query": "wheelbarrow"}, case=self.OTHER)
+        self.assertEqual(found["results"], [])
+
+    def test_601a_link_two_papers_with_a_reason(self):
+        status, linked = self.page({"op": "paper_link", "from_doc_id": "DOC-SYNTH-1", "to_doc_id": "DOC-SYNTH-2",
+                                    "link_type": "supports_point", "quote": "The lantern stood beside the made-up orchard gate."})
+        self.assertEqual(status, 200, linked)
+        self.assertEqual(linked["link_status"], "UNVERIFIED")
+        status, listing = self.page({"op": "paper_links", "doc_id": "DOC-SYNTH-1"})
+        self.assertEqual([link["to_ref"] for link in listing["links"]], ["DOC-SYNTH-2"])
+        self.assertTrue(listing["version"]["current"])
+        status, bad = self.page({"op": "paper_link", "from_doc_id": "DOC-SYNTH-1", "to_doc_id": "DOC-SYNTH-2",
+                                 "link_type": "supports_point", "quote": "Words that are not in the paper."})
+        self.assertEqual(status, 400, bad)
+        status, cross = self.page({"op": "paper_link", "from_doc_id": "DOC-SYNTH-1", "to_doc_id": "DOC-SYNTH-9",
+                                   "link_type": "supports_point", "quote": "The lantern stood beside the made-up orchard gate."})
+        self.assertEqual(status, 400, cross)
+
+    def test_601a_amended_paper_shows_which_version_is_current(self):
+        status, amended = self.page({"op": "paper_amend", "new_doc_id": "DOC-SYNTH-2", "prior_doc_id": "DOC-SYNTH-1",
+                                     "initials": "JR", "confirmed_on": "2026-12-25", "card": self.CARD})
+        self.assertEqual(status, 200, amended)
+        self.assertEqual(amended["status"], "AMENDED")
+        self.assertFalse(amended["version"]["current"])
+        self.assertEqual(amended["version"]["replaced_by_doc_id"], "DOC-SYNTH-2")
+        status, bad = self.page({"op": "paper_amend", "new_doc_id": "DOC-SYNTH-9", "prior_doc_id": "DOC-SYNTH-1",
+                                 "initials": "JR", "confirmed_on": "2026-12-25", "card": self.CARD})
+        self.assertEqual(status, 400, bad)
+
+    def test_601a_card_and_custody_compare(self):
+        status, card = self.page({"op": "paper_card", "doc_id": "DOC-SYNTH-1", "card": self.CARD})
+        self.assertEqual(status, 200, card)
+        self.assertEqual(card["status"], "SEALED")
+        status, same = self.page({"op": "paper_custody", "doc_id": "DOC-SYNTH-1",
+                                  "candidate_text": self.DOC1, "card": self.CARD})
+        self.assertEqual(same["status"], "CUSTODY_OK", same)
+        status, changed = self.page({"op": "paper_custody", "doc_id": "DOC-SYNTH-1",
+                                     "candidate_text": self.DOC1 + " One extra word.", "card": self.CARD})
+        self.assertEqual(changed["status"], "CUSTODY_MISMATCH")
+        status, bad = self.page({"op": "paper_card", "doc_id": "DOC-SYNTH-1", "card": {"doc_type": "letter"}})
+        self.assertEqual(status, 400, bad)
+
+    def test_601a_scanned_pages_flag_blank_and_say_weak_lines_wait(self):
+        pages = [{"page_index": 1, "lines": [{"text": "Exhibit A", "confidence": None, "kind": "TEXT"}]},
+                 {"page_index": 2, "lines": []}]
+        status, checked = self.page({"op": "paper_scan_check", "pages": pages})
+        self.assertEqual(status, 200, checked)
+        self.assertEqual(checked["blank_pages"], [2])
+        self.assertEqual(checked["scan_reader"], "NOT CHECKED")
+        self.assertIn("no scan reader", checked["scan_note"])
+        status, bad = self.page({"op": "paper_scan_check",
+                                 "pages": [{"page_index": 5, "lines": []}]})
+        self.assertEqual(status, 400, bad)
+
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

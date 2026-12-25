@@ -1529,3 +1529,207 @@ def _workspace(config: dict, data: dict) -> dict:
         gate["failed"] = gate.get("failed", []) + claim_result["failed"]
         gate.pop("answer", None)
     return result
+
+
+# ---------------------------------------------------------------- B25 job 5a: papers, links and search (apccs #601)
+# Existing bytes above are unchanged. Rows 10a/10b (passage search in Ask,
+# each paper indexed when it is added), 11a/11b (evidence links on a paper,
+# amended papers show which version is current), 4c (document card and the
+# custody compare on a paper) and 9a/9b (the scanned-page check: blank pages
+# are flagged now; weak scan lines wait for a scan reader this app does not
+# have, and the result says so).
+
+_B25A_PREV_WORKSPACE = _workspace
+_B25A_PREV_UPLOAD_REQUEST = handle_upload_request
+_B25A_PREV_UPLOAD_STREAM = handle_upload_stream
+
+_B25A_CARD_TYPES = ["affidavit", "notice_of_hearing", "letter", "notice", "reply", "order",
+                    "contract", "invoice", "email", "form", "other"]
+_B25A_SCAN_NOTE = ("Weak scan lines are NOT CHECKED: this app has no scan reader yet, so no weak "
+                   "line can be flagged from a real scan. Only the pages and lines typed or "
+                   "pasted here were checked, and blank pages among them are flagged.")
+
+
+def _b25a_require_case(config: dict, data: dict) -> str:
+    """Inputs: the config and a workspace command. Outputs: the registered case_id.
+    Errors: ValueError when the case is not registered."""
+    case = data.get("case_id")
+    with closing(_open(config["db_path"])) as conn:
+        if not _matter_exists(conn, case):
+            raise ValueError("Choose a registered matter.")
+    return case
+
+
+def _b25a_index(config: dict, case_id: str, doc_id) -> dict | None:
+    """Index one paper's passages for Ask's search (rows 10a/10b).
+
+    Inputs: the config, the case and a document ID (or None). Outputs: the
+    index result, or None when there is no document to index. Errors: none;
+    a refusal from the indexer is returned, never hidden."""
+    if not doc_id:
+        return None
+    import uclrcde_passages as passages
+
+    try:
+        return passages.index_document(config["db_path"], case_id, doc_id)
+    except ValueError as error:
+        return {"status": "REFUSED", "reason": str(error), "doc_id": doc_id}
+
+
+def _b25a_doc_case(config: dict, doc_id) -> str | None:
+    """Inputs: the config and a document ID. Outputs: the case that owns the
+    document, or None. Errors: none."""
+    if not isinstance(doc_id, str) or not doc_id:
+        return None
+    with closing(_open(config["db_path"])) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_documents'").fetchone():
+            return None
+        row = conn.execute("SELECT case_id FROM source_documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    return row[0] if row else None
+
+
+def _b25a_card_for(config: dict, case_id: str, doc_id: str, card_fields: dict | None) -> dict:
+    """Make sure a document card exists for a paper, creating it from the
+    given fields when it does not. Inputs: the config, case, document ID and
+    the card fields a person gave (doc_id and matter_id are filled in).
+    Outputs: the card result. Errors: ValueError from the card maker."""
+    import uclrcde_cards as cards
+
+    card = dict(card_fields or {})
+    card.update({"doc_id": doc_id, "matter_id": case_id})
+    return cards.create_document_card(config["db_path"], card, _B25A_CARD_TYPES)
+
+
+def _b25a_paper_version(config: dict, case_id: str, doc_id: str) -> dict:
+    """Which version of a paper is current (row 11b). Inputs: the config, the
+    case and a document ID. Outputs: {doc_id, card_id, current, replaced_by_doc_id}.
+    Errors: none; a paper with no card simply has no version record."""
+    out = {"doc_id": doc_id, "card_id": None, "current": True, "replaced_by_doc_id": None}
+    with closing(_open(config["db_path"])) as conn:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_cards'").fetchone():
+            row = conn.execute("SELECT card_id FROM document_cards WHERE doc_id = ? AND matter_id = ?",
+                               (doc_id, case_id)).fetchone()
+            if row:
+                out["card_id"] = row[0]
+        if out["card_id"] and conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_card_versions'").fetchone():
+            row = conn.execute(
+                "SELECT replaced_by FROM document_card_versions WHERE card_id = ? AND version_status = 'replaced' "
+                "ORDER BY rowid DESC LIMIT 1", (out["card_id"],)).fetchone()
+            if row:
+                out["current"] = False
+                newer = conn.execute("SELECT doc_id FROM document_cards WHERE card_id = ?", (row[0],)).fetchone()
+                out["replaced_by_doc_id"] = newer[0] if newer else None
+    return out
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B25 job 5a layer: passage search, paper links, cards, custody and the
+    scanned-page check; papers are indexed as they are added. Every other op
+    goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op in ("add_paper_text", "add_paper_typed"):
+        result = _B25A_PREV_WORKSPACE(config, data)
+        if isinstance(result, dict) and result.get("doc_id"):
+            indexed = _b25a_index(config, data["case_id"], result["doc_id"])
+            if indexed is not None:
+                result = {**result, "passage_index": indexed}
+        return result
+    if op not in ("passage_search", "paper_link", "paper_links", "paper_amend",
+                  "paper_card", "paper_custody", "paper_scan_check"):
+        return _B25A_PREV_WORKSPACE(config, data)
+    db = config["db_path"]
+    case = _b25a_require_case(config, data)
+    if op == "passage_search":
+        import uclrcde_passages as passages
+
+        result = passages.search_passages(db, case, data["query"], on_date=data.get("on_date") or None,
+                                          limit=data.get("limit", 10))
+        # search_passages ranks every indexed passage in the database; the
+        # screen must only ever show this case's own papers, so results are
+        # scoped to the case here before anything reaches the person.
+        result = {**result, "results": [hit for hit in result["results"]
+                                         if _b25a_doc_case(config, hit["doc_id"]) == case]}
+        return result
+    if op == "paper_link":
+        import uclrcde_evidence as evidence
+
+        if _b25a_doc_case(config, data.get("to_doc_id")) != case:
+            raise ValueError("That paper belongs to another case, so it cannot be linked here.")
+        return evidence.create_evidence_map_link(db, {
+            "matter_id": case, "from_doc_id": data["from_doc_id"], "to_ref": data["to_doc_id"],
+            "link_type": data.get("link_type") or "supports_point",
+            "pinpoint": data.get("pinpoint") or "whole document",
+            "basis_quote": data["quote"], "page_num": data.get("page_num")})
+    if op == "paper_links":
+        doc_id = data["doc_id"]
+        if _b25a_doc_case(config, doc_id) != case:
+            raise ValueError("That paper belongs to another case.")
+        links = []
+        with closing(_open(db)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence_map_links'").fetchone():
+                rows = conn.execute(
+                    "SELECT id, from_doc_id, to_ref, link_type, pinpoint, basis_quote FROM evidence_map_links "
+                    "WHERE matter_id = ? AND (from_doc_id = ? OR to_ref = ?) ORDER BY id",
+                    (case, doc_id, doc_id)).fetchall()
+                links = [{"link_id": f"LINK-{row[0]}", "from_doc_id": row[1], "to_ref": row[2],
+                          "link_type": row[3], "pinpoint": row[4], "basis_quote": row[5]} for row in rows]
+        return {"doc_id": doc_id, "links": links, "version": _b25a_paper_version(config, case, doc_id)}
+    if op == "paper_amend":
+        import uclrcde_evidence as evidence
+
+        for doc_id in (data["new_doc_id"], data["prior_doc_id"]):
+            if _b25a_doc_case(config, doc_id) != case:
+                raise ValueError("That paper belongs to another case.")
+        _b25a_card_for(config, case, data["prior_doc_id"], data.get("prior_card") or data.get("card"))
+        _b25a_card_for(config, case, data["new_doc_id"], data.get("new_card") or data.get("card"))
+        result = evidence.handle_amended_document_links(
+            db, case, "CARD:" + data["new_doc_id"], "CARD:" + data["prior_doc_id"],
+            data["initials"], data["confirmed_on"])
+        return {**result, "version": _b25a_paper_version(config, case, data["prior_doc_id"]),
+                "new_version": _b25a_paper_version(config, case, data["new_doc_id"])}
+    if op == "paper_card":
+        return _b25a_card_for(config, case, data["doc_id"], data.get("card"))
+    if op == "paper_custody":
+        import uclrcde_cards as cards
+
+        card = _b25a_card_for(config, case, data["doc_id"], data.get("card"))
+        return cards.verify_document_custody(db, card["card_id"], data["candidate_text"])
+    import uclrcde_blocks as blocks
+
+    result = blocks.check_scanned_pages(data["pages"], data.get("settings") or {})
+    blank = [page["page_index"] for page in data["pages"] if not page.get("lines")]
+    return {**result, "blank_pages": blank, "scan_reader": "NOT CHECKED", "scan_note": _B25A_SCAN_NOTE}
+
+
+def _b25a_index_reply(config: dict, reply: dict) -> dict:
+    """Add the passage-index result to an upload reply (rows 10a/10b: a paper
+    is indexed when it is added, whichever door it came through)."""
+    body = reply.get("body")
+    if reply.get("http_status") != 200 or not isinstance(body, (str, bytes)):
+        return reply
+    try:
+        result = json.loads(body)
+    except ValueError:
+        return reply
+    if not isinstance(result, dict) or not result.get("doc_id"):
+        return reply
+    with closing(_open(config["db_path"])) as conn:
+        row = conn.execute("SELECT case_id FROM source_documents WHERE doc_id = ?", (result["doc_id"],)).fetchone()
+    if row is None:
+        return reply
+    indexed = _b25a_index(config, row[0], result["doc_id"])
+    if indexed is not None:
+        result["passage_index"] = indexed
+    encoded = json.dumps(result)
+    return {**reply, "body": encoded.encode("utf-8") if isinstance(body, bytes) else encoded}
+
+
+def handle_upload_request(config: dict, request: dict) -> dict:
+    """B25 job 5a layer: an uploaded paper is indexed when it is added."""
+    return _b25a_index_reply(config, _B25A_PREV_UPLOAD_REQUEST(config, request))
+
+
+def handle_upload_stream(config: dict, headers: dict, client_ip: str, chunks) -> dict:
+    """B25 job 5a layer: a streamed upload is indexed when it is added."""
+    return _b25a_index_reply(config, _B25A_PREV_UPLOAD_STREAM(config, headers, client_ip, chunks))

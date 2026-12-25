@@ -581,3 +581,137 @@
     if (response.ok) keep.disabled = true;
   });
 })();
+
+// B25 job 5a (apccs #601): Ask searches the passage index; each paper gets
+// "Link to another paper", "Compare a later copy", its links and current
+// version, and the scanned-page check. Blank pages are flagged now; weak
+// scan lines wait for a scan reader this app does not have, and the panel
+// says so.
+(() => {
+  const el = id => document.getElementById(id);
+  const node = (tag, text = "") => { const item = document.createElement(tag); item.textContent = text; return item; };
+  const api = async (path, data) => {
+    const response = await fetch("/api/legal/" + path, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)});
+    const result = await response.json();
+    if (!response.ok) throw Error(result.reason || "Request refused");
+    return result;
+  };
+  const workspace = (op, data = {}) => api("app/workspace", {op, case_id: el("matter").value, ...data});
+  const field = (label, input) => { const wrap = node("label", label); wrap.append(input); return wrap; };
+  const text = (id, label) => { const input = node("input"); input.id = id; input.setAttribute("aria-label", label); return input; };
+
+  // --- Ask: passage search
+  const ask = el("Ask");
+  const searchBox = node("div");
+  const query = text("passage-query", "Search your papers and laws");
+  const searchGo = node("button", "Search your papers");
+  const searchOut = node("div"); searchOut.id = "passage-results";
+  searchBox.append(node("h2", "Search your papers"), field("Words to look for", query), searchGo, searchOut);
+  ask.insertBefore(searchBox, ask.children[2] || null);
+  searchGo.addEventListener("click", async () => {
+    searchOut.replaceChildren(node("p", "Searching..."));
+    try {
+      const result = await workspace("passage_search", {query: query.value});
+      const lines = (result.results || []).map(hit =>
+        node("p", hit.doc_id + (hit.section ? " section " + hit.section : "") + ": " + hit.text.trim()));
+      searchOut.replaceChildren(...(lines.length ? lines : [node("p", "Nothing in this case matches those words.")]));
+    } catch (error) { searchOut.replaceChildren(node("p", error.message)); }
+  });
+
+  // --- Paper tools on Collect
+  const panel = node("div"); panel.id = "paper-tools";
+  const paperSel = node("select"); paperSel.id = "tool-paper"; paperSel.setAttribute("aria-label", "Paper");
+  const otherSel = node("select"); otherSel.id = "tool-other"; otherSel.setAttribute("aria-label", "Other paper");
+  const linkType = node("select"); linkType.id = "tool-link-type"; linkType.setAttribute("aria-label", "How the papers connect");
+  for (const kind of ["supports_point", "contradicts_point", "exhibit_of", "cites", "applies"]) {
+    const option = node("option", kind); option.value = kind; linkType.append(option);
+  }
+  const quote = node("textarea"); quote.id = "tool-quote"; quote.setAttribute("aria-label", "Exact words from the first paper that show the link");
+  const linkGo = node("button", "Link to another paper");
+  const showGo = node("button", "Show links and which version is current");
+  const initials = text("tool-initials", "Your initials");
+  const amendGo = node("button", "Mark the first paper as the new version of the second");
+  const court = text("tool-court", "Court or registry named on the paper");
+  const author = text("tool-author", "Who wrote or swore the paper");
+  const received = text("tool-received", "Date received, like 2026-01-05");
+  const later = node("textarea"); later.id = "tool-later"; later.setAttribute("aria-label", "The later copy's words");
+  const custodyGo = node("button", "Compare a later copy");
+  const scanText = node("textarea"); scanText.id = "tool-scan";
+  scanText.setAttribute("aria-label", "Scanned pages: type each page's lines, and put === PAGE === on its own line between pages");
+  const scanGo = node("button", "Check these scanned pages");
+  const out = node("div"); out.id = "tool-out"; out.setAttribute("role", "status");
+  const cardFields = () => ({card: {doc_type: "letter", court: court.value, jurisdiction: "BC",
+    author_or_deponent: author.value, date_received: received.value, source: "me",
+    text_status: "typed", pages: 1}});
+  panel.append(node("h2", "Paper tools"), field("Paper", paperSel), field("Other paper", otherSel),
+    field("How they connect", linkType), field("Exact words from the first paper that show the link", quote),
+    linkGo, showGo, field("Your initials (to mark a new version)", initials), amendGo,
+    field("Court or registry named on the paper", court), field("Who wrote or swore it", author),
+    field("Date received, like 2026-01-05", received), field("The later copy's words", later), custodyGo,
+    node("p", "Scanned pages: blank pages are flagged now. Weak scan lines are NOT CHECKED — this app has no scan reader yet."),
+    field("Scanned pages (put === PAGE === on its own line between pages)", scanText), scanGo, out);
+  el("papers").append(panel);
+  const say = lines => out.replaceChildren(...lines.map(line => node("p", line)));
+  async function fillPapers() {
+    try {
+      const result = await workspace("papers");
+      for (const select of [paperSel, otherSel]) {
+        select.replaceChildren();
+        for (const paper of result.papers) {
+          if (!paper.doc_id) continue;
+          const option = node("option", paper.plain_name); option.value = paper.doc_id; select.append(option);
+        }
+      }
+    } catch (error) { /* the Collect list shows its own errors */ }
+  }
+  el("matter").addEventListener("change", fillPapers);
+  fillPapers();
+  linkGo.addEventListener("click", async () => {
+    try {
+      const result = await workspace("paper_link", {from_doc_id: paperSel.value, to_doc_id: otherSel.value,
+        link_type: linkType.value, quote: quote.value});
+      say(["Linked: " + result.link_id + " (" + result.link_status + "). A person still has to confirm it."]);
+    } catch (error) { say([error.message]); }
+  });
+  showGo.addEventListener("click", async () => {
+    try {
+      const result = await workspace("paper_links", {doc_id: paperSel.value});
+      const lines = result.links.map(link => link.from_doc_id + " -> " + link.to_ref + " (" + link.link_type + ")");
+      lines.push(result.version.current ? "This is the current version." :
+        "This version was replaced by " + (result.version.replaced_by_doc_id || "a newer paper") + ".");
+      say(lines.length ? lines : ["No links yet."]);
+    } catch (error) { say([error.message]); }
+  });
+  amendGo.addEventListener("click", async () => {
+    try {
+      const result = await workspace("paper_amend", {new_doc_id: paperSel.value, prior_doc_id: otherSel.value,
+        initials: initials.value, confirmed_on: new Date().toISOString().slice(0, 10), ...cardFields()});
+      say(["Recorded. The older paper now shows as replaced; the first paper is the current version."]);
+    } catch (error) { say([error.message]); }
+  });
+  custodyGo.addEventListener("click", async () => {
+    try {
+      const result = await workspace("paper_custody", {doc_id: paperSel.value,
+        candidate_text: later.value, ...cardFields()});
+      say([result.status === "CUSTODY_OK" ? "The later copy matches the paper as it arrived." :
+        "The later copy does NOT match the paper as it arrived."]);
+    } catch (error) { say([error.message]); }
+  });
+  scanGo.addEventListener("click", async () => {
+    const pages = [{page_index: 1, lines: []}];
+    for (const line of scanText.value.split("\n")) {
+      if (line.trim() === "=== PAGE ===") pages.push({page_index: pages.length + 1, lines: []});
+      else if (line.trim()) pages[pages.length - 1].lines.push({text: line, confidence: null, kind: "TEXT"});
+    }
+    try {
+      const result = await workspace("paper_scan_check", {pages});
+      const lines = ["Blank pages: " + (result.blank_pages.length ? result.blank_pages.join(", ") : "none") + ".",
+        result.scan_note];
+      for (const need of result.needs_a_person || []) {
+        lines.push("Page " + need.page_index + ": " + need.reason + ".");
+      }
+      say(lines);
+    } catch (error) { say([error.message]); }
+  });
+})();
