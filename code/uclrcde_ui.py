@@ -2387,3 +2387,33 @@ def handle_legal_request(config: dict, request: dict, handlers: dict | None = No
         if core.is_encrypted_db_file(db):
             _b25_ensure_court_days(db)
     return _B25V_PREV_HANDLE(config, request, handlers)
+
+
+
+# ---------------------------------------------------------------- B25 job 9: the teacher (apccs #605)
+# Existing bytes above are unchanged. Two new ops on the same screen:
+# teacher_open checks a sealed lesson (T1–T8) and returns its steps, or
+# the failures with no steps at all; teacher_page returns the phone-size
+# lesson page fragment. Every other op goes to the previous layer.
+
+_B25J9_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B25 job 9 layer: teacher ops; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op not in ("teacher_open", "teacher_page"):
+        return _B25J9_PREV_WORKSPACE(config, data)
+    import datetime
+
+    import uclrcde_teacher as teacher
+
+    lesson = teacher.load_lesson(config["db_path"], data["lesson_doc_id"])
+    opened = teacher.open_lesson(
+        config["db_path"], data["case_id"], lesson,
+        today=data.get("today") or datetime.date.today().isoformat(),
+        level=data.get("level") or "beginner")
+    if op == "teacher_open":
+        return opened
+    return {"html": teacher.lesson_page_html(opened),
+            "status": opened["status"], "lawyer_status": opened["lawyer_status"]}
