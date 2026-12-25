@@ -1,6 +1,14 @@
 # Rules for any AI building in this repository
 
-Claude and any other coding agent must follow this file exactly. The owner merges every change; no AI ever merges, pushes to `main`, or approves its own work.
+Claude and any other coding agent must follow this file exactly.
+
+**Merging (Owner, 25 Dec 2026: "I don't want that rule").** A builder bot may mark its own pull request ready for review when its work is done. It never merges by hand, pushes to `main`, force-pushes, deletes `main` or approves its own work. The auto-merge gate (`.github/workflows/auto-merge-gate.yml`) merges it, and only when all of these hold:
+- the branch name starts with an approved bot prefix listed in `.github/approved-bots.txt`, and it comes from this repository, not a fork;
+- every check on the newest commit is green, including both required checks, and the tests really ran (a test file that ran 0 tests fails, see `tools/run_all_tests.py`);
+- the branch is up to date with `main`;
+- `main` keeps its protection: no force-push, no deletion, changes only through pull requests.
+
+Pull requests that change protected files (`.github/`, `tools/`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`) still wait for the Owner's merge, so the gate can never change its own rules.
 
 ## The project
 

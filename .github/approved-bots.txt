@@ -1,0 +1,11 @@
+# Approved builder bots: a pull request from a branch starting with one of these
+# prefixes may be merged by the auto-merge gate. One prefix per line.
+# Only the Owner changes this file (it is a protected file).
+muse/
+chatgpt/
+codex/
+codex-ci/
+copilot/
+hermes/
+factory/
+claude/

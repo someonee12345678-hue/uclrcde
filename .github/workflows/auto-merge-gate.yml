@@ -12,6 +12,11 @@
 #   3. There's no open issue whose title starts with STOP, and no STOP file on main.
 #   4. It isn't a draft, has no "hold" label, and its title doesn't name Batch 41-49.
 #   5. It comes from this repository (not a copy) and GitHub says it merges cleanly.
+#   6. Its branch starts with an approved bot prefix in main's .github/approved-bots.txt
+#      (Owner, 25 Dec 2026: "I don't want that rule", bots may mark ready; this gate merges).
+#   7. It is up to date with main (GitHub's compare shows it is not behind).
+#   8. It touches no protected file (.github/, tools/, AGENTS.md, CLAUDE.md,
+#      .gitignore); this is re-checked here because the guard runs on pull_request.
 # After a merge it posts how to undo it, then starts the tests on main again.
 # Safety: it never checks out or runs pull request code. It only reads GitHub's
 # records and merges. "Run workflow" with dry_run = yes only reports.
@@ -84,6 +89,8 @@ jobs:
           HELD_TITLE = re.compile(r"\b(?:batch\s*4[1-9]|inst-0204)\b", re.IGNORECASE)
           HOLD_LABELS = {"hold", "do-not-merge", "do not merge"}
           CLEAN_STATES = {"clean", "has_hooks"}
+          PROTECTED_DIRS = (".github/", "tools/")
+          PROTECTED_FILES = {"AGENTS.md", "CLAUDE.md", ".gitignore"}
 
 
           def call(method: str, path: str, body: dict | None = None, missing_ok: bool = False):
@@ -150,6 +157,37 @@ jobs:
               return None
 
 
+          def approved_prefixes() -> tuple:
+              """Read main's approved bot branch prefixes; none means nothing merges."""
+              import base64
+              item = call("GET", f"/repos/{REPO}/contents/.github/approved-bots.txt?ref=main", missing_ok=True)
+              if not item:
+                  return ()
+              text = base64.b64decode(item.get("content", "")).decode("utf-8")
+              return tuple(line.strip() for line in text.splitlines()
+                           if line.strip() and not line.strip().startswith("#"))
+
+
+          def protected_change(number: int) -> str | None:
+              """Return the first protected path the pull request changes, or None."""
+              page = 1
+              while True:
+                  files = call("GET", f"/repos/{REPO}/pulls/{number}/files?per_page=100&page={page}")
+                  for item in files:
+                      for path in (item.get("filename", ""), item.get("previous_filename") or ""):
+                          if path and (path.startswith(PROTECTED_DIRS) or path in PROTECTED_FILES):
+                              return path
+                  if len(files) < 100:
+                      return None
+                  page += 1
+
+
+          def behind_main(sha: str) -> bool:
+              """True when main has commits the pull request's newest commit lacks."""
+              comparison = call("GET", f"/repos/{REPO}/compare/main...{sha}")
+              return int(comparison.get("behind_by", 1)) > 0
+
+
           def fresh(number: int) -> dict:
               """Read one pull request, waiting briefly while GitHub works out if it can merge."""
               pull = {}
@@ -168,6 +206,7 @@ jobs:
               if reason:
                   report("\n".join(lines + [f"Stopped: {reason}. Nothing was merged."]))
                   return
+              prefixes = approved_prefixes()
               pulls = call("GET", f"/repos/{REPO}/pulls?state=open&base=main&per_page=50")
               if not pulls:
                   lines.append("No open pull requests.")
@@ -192,7 +231,18 @@ jobs:
                       if head_repo != REPO:
                           lines.append(f"- #{number}: needs the Owner (it comes from another copy of the repository).")
                           continue
+                      ref = (pull.get("head") or {}).get("ref", "")
+                      if not prefixes or not ref.startswith(prefixes):
+                          lines.append(f"- #{number}: needs the Owner (branch {ref} is not an approved bot).")
+                          continue
+                      touched = protected_change(number)
+                      if touched:
+                          lines.append(f"- #{number}: needs the Owner (it changes the protected file {touched}).")
+                          continue
                       sha = pull["head"]["sha"]
+                      if behind_main(sha):
+                          lines.append(f"- #{number}: waiting (behind main; update the branch and let the tests run again).")
+                          continue
                       problem = check_problem(sha)
                       if problem:
                           lines.append(f"- #{number}: waiting ({problem}).")
