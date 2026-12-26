@@ -1440,6 +1440,28 @@
     for (const problem of back.problems || []) out.push(problem);
     out.push("Still needs the internet or a new sign-in: " + (back.needs_internet || []).join("; ") + ".");
     el("drive-restore-result").textContent = out.join("\n");
+  // B26 job 7 (apccs #612): say what it is, and the small ones.
+  el("say-lawyer-go").addEventListener("click", async () => {
+    const view = await workspace("say_lawyer", {});
+    const box = el("say-lawyer");
+    box.replaceChildren();
+    for (const entry of view.entries || []) {
+      const article = node("article");
+      article.append(node("h4", entry.situation));
+      article.append(node("p", "Why: " + entry.reason));
+      article.append(node("p", "Who to call today: " + entry.who));
+      article.append(node("p", "From: " + entry.source.name + " — " + entry.source.owner + " (" + entry.source.url + ", checked " + entry.source.checked + ")."));
+      box.append(article);
+    }
+    box.append(node("p", view.note));
+  });
+  el("say-trust-go").addEventListener("click", async () => {
+    const view = await workspace("say_trust", {entry_id: el("say-trust-id").value});
+    el("say-trust").textContent = (view.checks || []).map(c => c.check + " " + c.answer).join("\n") + "\n" + view.rule;
+  });
+  el("say-feedback-go").addEventListener("click", async () => {
+    const view = await workspace("say_feedback", {text: el("say-feedback").value, names: el("say-feedback-names").value, terms: el("say-feedback-terms").value});
+    el("say-feedback-preview").textContent = view.send_text + "\n\n" + view.note;
   });
   loadPackageInfo();
   loadProveOrder();
