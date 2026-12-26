@@ -2792,3 +2792,36 @@ def _workspace(config: dict, data: dict) -> dict:
         return home.prep_import_guide(db, data["guide"])
     return home.prep_sign_guide(db, data["guide_id"], data["signed_by"],
                                 data["signed_on"])
+
+
+# ---------------------------------------------------------------- B26 job 6: one drive that brings everything back (apccs #611)
+# Existing bytes above are unchanged. New ops: drive_status (the "Is my
+# drive ready?" screen, from real checks on the drive folder),
+# drive_make (make the drive: app at an exact version, library, locked
+# law, every case, settings, plain START_HERE page; every payload sealed
+# with the same tool as the cases), drive_check (which cases are whole
+# and which are damaged) and drive_restore (bring everything back into
+# an empty workspace; wrong words show nothing and change nothing).
+# Every other op goes to the previous layer unchanged.
+
+_B26J6_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B26 job 6 layer: one-drive ops; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op not in ("drive_status", "drive_make", "drive_check", "drive_restore"):
+        return _B26J6_PREV_WORKSPACE(config, data)
+    import uclrcde_drive as drive
+
+    if op == "drive_status":
+        return drive.drive_status(data["drive_dir"])
+    if op == "drive_check":
+        return drive.check_drive(data["drive_dir"])
+    if op == "drive_make":
+        return drive.make_drive(config["db_path"], data["drive_dir"],
+                                data["passphrase"],
+                                settings_json=data.get("settings_json"),
+                                at=data.get("today"))
+    return drive.restore_drive(data["drive_dir"], data["passphrase"],
+                               data["target_db"], at=data.get("today"))

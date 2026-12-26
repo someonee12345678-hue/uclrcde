@@ -203,6 +203,21 @@
 <h3>Words to know before the day</h3>
 <div id="prep-words"></div>
 </div>
+<div id="drivebox">
+<h2>One drive that brings everything back</h2>
+<p>An SD card or USB stick with the app at one exact version, the library, the locked law, every case with its originals and history, and your settings — plus a plain page on the drive that says what to do. Everything except that page is sealed with the same tool as your cases. No password, key or account goes on the drive. Your recovery words stay on paper, somewhere else: no words, no way back.</p>
+<label for="drive-dir">Drive folder (the SD card or USB stick)</label><input id="drive-dir" maxlength="400" autocomplete="off">
+<label for="drive-words">Recovery words (never stored)</label><input id="drive-words" type="password" maxlength="400" autocomplete="off">
+<button id="drive-status-go">Is my drive ready?</button>
+<pre id="drive-status"></pre>
+<button id="drive-make-go">Make the drive</button>
+<pre id="drive-make-result"></pre>
+<h3>Bring it back</h3>
+<p>Into an empty workspace, with no internet. Damaged cases are named and left out — never brought back half whole.</p>
+<label for="drive-target">New workspace file to bring everything back into</label><input id="drive-target" maxlength="400" autocomplete="off">
+<button id="drive-restore-go">Bring everything back</button>
+<pre id="drive-restore-result"></pre>
+</div>
 <form id="newcase">
 <h2>Start a practice case</h2>
 <p>Practice mode: use made-up details only. The matter ID is made for you; you never type one.</p>
