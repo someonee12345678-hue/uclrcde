@@ -2915,3 +2915,1247 @@ def package_checklist(db_path, case_id: str, package_id, ticks=None,
             "registry_line": "The registry has the last word.",
             "never_line": package_info()["never_line"],
             "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+# ---------------------------------------------------------------- B26 job 5: be ready for anything (apccs #610)
+# Existing bytes above are unchanged. New layer: preparation cards
+# for what could happen before, in the room and after a hearing --
+# one card per line of the issue's table, each with its source (or an
+# honest "no source found yet" and a person to call), get-ready
+# ticks, and a place for the person's own words; a practise check
+# that compares an answer with the person's confirmed facts and
+# keeps nothing; a two-page print; and an after page for notes and
+# the order. This is not a live helper: no screen here is for use in
+# a courtroom. What goes into the room is paper. Every card stays
+# NOT CHECKED until a lawyer signs it; the signing machinery is
+# uclrcde_law_math's practice guides (import_practice_guide /
+# sign_practice_guide), used below, never replaced.
+
+_PREP_CHECKED = "2026-12-25"
+
+_PREP_SOURCES = {
+    "pcfr": {
+        "id": "pcfr-120-2020",
+        "name": "Provincial Court Family Rules (B.C. Reg. 120/2020)",
+        "owner": "BC Laws (King's Printer, Province of British Columbia)",
+        "kind": "LAW",
+        "url": "https://www.bclaws.gov.bc.ca/civix/document/id/complete/statreg/120_2020",
+        "checked": _PREP_CHECKED,
+        "status": "NOT CHECKED",
+        "note": ("The rules the cards cite. Read firsthand on "
+                 "2026-12-25 in the current consolidation (as amended "
+                 "to 1 May 2026): Rules 8, 114, 118, 120, 159, "
+                 "163.1, 164, 167 and 170 were checked word for "
+                 "word, and Rules 112 and 135 against the rules' "
+                 "own contents list. Rules 14 and 66 to 68 are "
+                 "cited as recorded in the issue's table."),
+        "not_covers": "The whole of the rules; each card names the rule it uses.",
+    },
+    "fla": {
+        "id": "fla-2011",
+        "name": "Family Law Act, S.B.C. 2011, c. 25",
+        "owner": "BC Laws (King's Printer, Province of British Columbia)",
+        "kind": "LAW",
+        "url": "https://www.bclaws.gov.bc.ca/civix/document/id/complete/statreg/11025_10",
+        "checked": _PREP_CHECKED,
+        "status": "NOT CHECKED",
+        "note": ("Section 233 was read firsthand on 2026-12-25: an "
+                 "appeal of a Provincial Court order under the Act "
+                 "goes to the Supreme Court, except an interim "
+                 "order, and the time limit is 40 days beginning on "
+                 "the day after the order is made. Sections 47, 152 "
+                 "and 215 are cited as recorded in the issue's "
+                 "table."),
+        "not_covers": "The whole Act; each card names the section it uses.",
+    },
+    "memo": {
+        "id": "bcsc-memo",
+        "name": ("Memorandum on trial procedure, civil and family "
+                "(September 2023)"),
+        "owner": "BC Supreme Court",
+        "kind": "COURT",
+        "url": ("https://www.bccourts.ca/supreme_court/self-represented_litigants/"
+                "Memorandum_to_SLRs_on_Trial_Procedure_and_Evidence.pdf"),
+        "checked": _PREP_CHECKED,
+        "reviewed": "2023-09",
+        "status": "NOT CHECKED",
+        "note": ("The Supreme Court's memorandum to people "
+                 "representing themselves, on trial procedure and "
+                 "evidence: opening, telling your own story, "
+                 "cross-examination, objections, exhibits and "
+                 "closing. Page numbers are the ones the issue's "
+                 "table records."),
+        "not_covers": ("BC Supreme Court trials; it is an overview, "
+                       "not advice, and not Provincial Court "
+                       "procedure."),
+    },
+    "handbook": {
+        "id": "cjc-family",
+        "name": "Family Law Handbook for Self-Represented Litigants",
+        "owner": "Canadian Judicial Council",
+        "kind": "GUIDE",
+        "url": ("https://cjc-ccm.ca/sites/default/files/documents/2021/"
+                "Family%20Handbook%20-%20EN%20MASTER%20rev1%202021-06-03.pdf"),
+        "checked": _PREP_CHECKED,
+        "reviewed": "2021-06-03",
+        "status": "NOT CHECKED",
+        "note": ("What to prove and how (pages 74 to 77), evidence, "
+                 "objections and cross-examination (pages 127 to "
+                 "131). Page numbers are the ones the issue's table "
+                 "records."),
+        "not_covers": ("Canada-wide family process in general; not "
+                       "BC's rules, forms or registries."),
+    },
+    "form22": {
+        "id": "form22-guidebook",
+        "name": ("Guidebook: preparing a trial readiness statement "
+                "(March 2025)"),
+        "owner": "Government of British Columbia",
+        "kind": "FORM",
+        "url": ("https://www2.gov.bc.ca/assets/gov/law-crime-and-justice/"
+                "courthouse-services/court-files-records/court-forms/"
+                "family/pfa735-guidebook.pdf"),
+        "checked": _PREP_CHECKED,
+        "reviewed": "2025-03-12",
+        "status": "NOT CHECKED",
+        "note": ("The guidebook for Form 22, the trial readiness "
+                 "statement: exchanging papers, experts and "
+                 "interpreters before a Provincial Court family "
+                 "trial."),
+        "not_covers": "The guidebook only; the rules are the Rules.",
+    },
+    "room": {
+        "id": "pc-room",
+        "name": "Courtroom procedures, conduct and customs",
+        "owner": "Provincial Court of British Columbia",
+        "kind": "COURT",
+        "url": ("https://provincialcourt.bc.ca/navigating-court-case/"
+                "information-all-types-cases/courtroom-basics/"
+                "courtroom-procedures-conduct-and-customs"),
+        "checked": _PREP_CHECKED,
+        "status": "NOT CHECKED",
+        "note": ("The court's own page on how a courtroom works, "
+                 "read firsthand on 2026-12-25: standing, forms of "
+                 "address, copies, passing papers through the "
+                 "clerk, and what a judge can and cannot do for a "
+                 "person without a lawyer."),
+        "not_covers": "Customs and procedure, not the law of evidence.",
+    },
+    "support": {
+        "id": "pc-support",
+        "name": "Bringing a support person to family court",
+        "owner": "Provincial Court of British Columbia",
+        "kind": "COURT",
+        "url": ("https://provincialcourt.bc.ca/navigating-court-case/"
+                "family/bringing-support-person-family-court"),
+        "checked": _PREP_CHECKED,
+        "status": "NOT CHECKED",
+        "note": ("The court's own page: a support person can take "
+                 "notes and sort papers; they cannot speak for the "
+                 "person; at a conference, ask first."),
+        "not_covers": "Support persons only.",
+    },
+    "hearsay": {
+        "id": "pc-hearsay",
+        "name": "Hearsay evidence",
+        "owner": "Provincial Court of British Columbia",
+        "kind": "COURT",
+        "url": ("https://provincialcourt.bc.ca/navigating-court-case/"
+                "information-all-types-cases/courtroom-basics/"
+                "evidence-and-oaths/hearsay-evidence"),
+        "checked": _PREP_CHECKED,
+        "status": "NOT CHECKED",
+        "note": "The court's own page on hearsay and its exceptions.",
+        "not_covers": "Evidence in general; hearsay only.",
+    },
+    "trial": {
+        "id": "pc-trial",
+        "name": "Family trial",
+        "owner": "Provincial Court of British Columbia",
+        "kind": "COURT",
+        "url": ("https://provincialcourt.bc.ca/navigating-court-case/"
+                "family/family-matters-related-separation-family-law-act/"
+                "family-trial"),
+        "checked": _PREP_CHECKED,
+        "status": "NOT CHECKED",
+        "note": "The court's own page on how a family trial runs and ends.",
+        "not_covers": "An overview; the rules are the Rules.",
+    },
+    "enforce": {
+        "id": "pc-enforce",
+        "name": "Enforcing family orders",
+        "owner": "Provincial Court of British Columbia",
+        "kind": "COURT",
+        "url": ("https://provincialcourt.bc.ca/navigating-court-case/"
+                "family/family-matters-related-separation-family-law-act/"
+                "enforcing-family-orders"),
+        "checked": _PREP_CHECKED,
+        "status": "NOT CHECKED",
+        "note": ("The court's own page on enforcing family orders. "
+                 "Support payments also have an agency: the BC "
+                 "Family Maintenance Agency (bcfma.ca)."),
+        "not_covers": "Enforcement only.",
+    },
+    "bcsth": {
+        "id": "bcsth-objections",
+        "name": "Objections to Evidence",
+        "owner": "BC Society of Transition Houses",
+        "kind": "GUIDE",
+        "url": "https://bcsth.ca/digitalevidencetoolkit/objections-to-evidence/",
+        "checked": _PREP_CHECKED,
+        "status": "NOT CHECKED",
+        "note": ("Read firsthand on 2026-12-25. An overview of "
+                 "common objections in BC Provincial Court and "
+                 "Supreme Court proceedings, including answering "
+                 "one: the person whose evidence or question was "
+                 "objected to explains to the judge why it belongs "
+                 "in the hearing. The guide says it is an overview, "
+                 "not a complete guide to objections."),
+        "not_covers": "An overview, not the whole law of objections.",
+    },
+    "remote": {
+        "id": "pc-remote",
+        "name": ("Remote Attendance in the Provincial Court (NP 21); "
+                "Provincial Court remote proceedings"),
+        "owner": ("Provincial Court of British Columbia; Legal Aid BC "
+                  "(Family Law in BC)"),
+        "kind": "COURT",
+        "url": ("https://www.familylawinbc.ca/bc-legal-system/if-you-have-go-court/"
+                "provincial-court-remote-proceedings"),
+        "checked": _PREP_CHECKED,
+        "status": "NOT CHECKED",
+        "note": ("Read firsthand on 2026-12-25. Family Law in BC's "
+                 "page: if a person is not clear what to do, call "
+                 "the registry; a person who misses a conference or "
+                 "pre-trial application for a technical reason "
+                 "still has to obey orders made in their absence."),
+        "not_covers": ("Conferences and pre-trial applications in "
+                       "the main; trial attendance is set by the "
+                       "court for the day."),
+    },
+}
+
+_PREP_PEOPLE = {
+    "duty": {
+        "id": "duty",
+        "name": "Family duty counsel",
+        "owner": "Legal Aid BC",
+        "url": "https://legalaid.bc.ca/services/family-duty-counsel",
+        "note": ("Lawyers paid by Legal Aid BC who can give free "
+                 "legal advice, including at court."),
+    },
+    "counter": {
+        "id": "counter",
+        "name": "The court registry counter",
+        "owner": "Court Services BC",
+        "url": "https://courtservicesbc.waitwell.ca/",
+        "note": ("Registry staff can explain procedure and forms. "
+                 "They cannot give legal advice."),
+    },
+}
+
+_PREP_STOP_ORDER = ("safety", "which-court", "before-you-file",
+                    "file-or-reply", "serve", "first-meeting",
+                    "settle", "get-ready", "proof", "hearing",
+                    "order", "after")
+_PREP_WHEN_ORDER = ("before", "room", "after")
+_PREP_BANNER = "This may never happen."
+_PREP_GUIDE_TOPIC = "hearing preparation"
+
+_PREP_CARDS = [
+    # ---------------------------------------------------------- before
+    {"id": "late-papers", "when": "before", "stop": "get-ready",
+     "title": "Their papers come late, or never",
+     "know": ("Each side gives the other side the papers they plan "
+              "to rely on. At the trial preparation conference a "
+              "judge can set dates for that, and the trial "
+              "readiness statement (Form 22) records where things "
+              "stand."),
+     "ready": ["Work out which papers are still missing",
+               "Write down when each one was asked for",
+               "Keep proof of asking: the letter or email and its date"],
+     "source": "form22",
+     "check": ("Guidebook: preparing a trial readiness statement "
+               "(March 2025); Provincial Court Family Rules, Rule 112"),
+     "person": None},
+    {"id": "more-time", "when": "before", "stop": "get-ready",
+     "title": "Asking for more time",
+     "know": ("Rule 114: an application to adjourn a trial is made "
+              "more than 45 days before the trial date, or more "
+              "than 7 days before if every party consents. Later "
+              "than that takes special circumstances. Without an "
+              "application, a judge may adjourn a trial at any time."),
+     "ready": ["Count back 45 days and 7 days from the trial date",
+               "Write the reason more time is needed",
+               "Ask the other side whether they agree, and keep their answer"],
+     "source": "pcfr",
+     "check": "Provincial Court Family Rules, Rule 114 (BC Laws)",
+     "person": None},
+    {"id": "witness-wont-come", "when": "before", "stop": "proof",
+     "title": "A witness will not come",
+     "know": ("Rule 118: a witness is required to attend with a "
+              "subpoena in Form 23, served in person by an adult at "
+              "least 7 days before the day, with reasonable "
+              "estimated travelling expenses paid when it is "
+              "served. A witness who is served must attend and "
+              "bring the records the subpoena names."),
+     "ready": ["Fill in Form 23 for each witness",
+               "Arrange personal service at least 7 days before",
+               "Have the travelling expenses ready to hand over at service"],
+     "source": "pcfr",
+     "check": "Provincial Court Family Rules, Rule 118 (BC Laws)",
+     "person": None},
+    {"id": "expert-report", "when": "before", "stop": "proof",
+     "title": "An expert's report",
+     "know": ("Rule 120: an expert's written summary or report is "
+              "served on each other party at least 60 days before "
+              "it is used, unless a trial judge shortens the time. "
+              "To require the other side's expert to attend for "
+              "questioning, serve a notice at least 30 days before "
+              "the trial date."),
+     "ready": ["Calendar the 60-day and 30-day dates from the trial date",
+               "Keep the served copy and the proof of service",
+               "Write the questions the expert will need to answer"],
+     "source": "pcfr",
+     "check": "Provincial Court Family Rules, Rule 120 (BC Laws)",
+     "person": None},
+    {"id": "interpreter", "when": "before", "stop": "get-ready",
+     "title": "An interpreter is needed",
+     "know": ("The Form 22 guidebook covers interpreters for the "
+              "trial. The point of the card: book early, so the "
+              "interpreter is there on the day."),
+     "ready": ["Tell the registry an interpreter is needed, and for which language",
+               "Write down the name of the person spoken to, and the date"],
+     "source": "form22",
+     "check": ("Guidebook: preparing a trial readiness statement "
+               "(March 2025), interpreters"),
+     "person": None},
+    {"id": "support-person", "when": "before", "stop": "hearing",
+     "title": "Bringing a support person",
+     "know": ("A support person can sit with the person, take "
+              "notes and help sort papers. They cannot speak for "
+              "the person. At a conference, ask the judge first."),
+     "ready": ["Choose the person and tell them what they can and cannot do",
+               "Bring a notebook and pen for them"],
+     "source": "support",
+     "check": ("Provincial Court of BC: Bringing a support person "
+               "to family court"),
+     "person": None},
+    {"id": "afraid", "when": "before", "stop": "safety",
+     "title": "Afraid of the other person",
+     "know": ("Protection comes first. The rules provide for "
+              "protection orders, and for a judge to allow other "
+              "ways for a person to be questioned, so a person "
+              "does not have to face the other person directly."),
+     "ready": ["Write down what is feared, in plain facts",
+               "Tell the registry about the concern before the day",
+               "Keep the protection order, if there is one, with the trial papers"],
+     "source": "pcfr",
+     "check": ("Provincial Court Family Rules, Rules 14, 66 to 68 "
+               "and 112 (BC Laws)"),
+     "person": None},
+    {"id": "last-minute-deal", "when": "before", "stop": "settle",
+     "title": "A last-minute deal",
+     "know": ("Rule 8: parties may come to an agreement or "
+              "otherwise reach resolution about family law issues "
+              "at any time -- including on the day. The answer is "
+              "worked out before the day: what can be accepted, "
+              "and what cannot."),
+     "ready": ["Write the best outcome that can be accepted",
+               "Write the point past which there is no agreement",
+               "Bring a pen and paper for writing the agreement down"],
+     "source": "pcfr",
+     "check": ("Provincial Court Family Rules, Rule 8 (BC Laws); "
+               "Form 22 guidebook"),
+     "person": None},
+    {"id": "attend-another-way", "when": "before", "stop": "hearing",
+     "title": "Attending another way (phone or video)",
+     "know": ("Rule 163.1: court appearances are attended in "
+              "person, unless the chief judge directs a class of "
+              "appearances to be held by telephone or video. "
+              "Rule 164: the court may allow a person to attend "
+              "another way, and may consider distance, illness or "
+              "disability, cost, and security concerns including "
+              "family violence."),
+     "ready": ["Write the reason attending in person is hard",
+               "Ask the registry how to apply, well before the day",
+               "Keep the court's answer with the trial papers"],
+     "source": "pcfr",
+     "check": ("Provincial Court Family Rules, Rules 163.1 and 164 "
+               "(BC Laws)"),
+     "person": None},
+    # ---------------------------------------------------------- in the room
+    {"id": "where-to-sit", "when": "room", "stop": "hearing",
+     "title": "Where to sit, when to stand, what to call the judge",
+     "know": ("From the court's own page: when the judge enters "
+              "and leaves, the clerk says 'All rise' and everyone "
+              "stands, unless standing is difficult. People stand "
+              "when they speak and when the judge speaks to them. "
+              "A Provincial Court judge is called 'Your Honour' in "
+              "court."),
+     "ready": ["Practise introducing yourself in one line",
+               "Bring water; food and other drinks stay outside"],
+     "source": "room",
+     "check": ("Provincial Court of BC: Courtroom procedures, "
+               "conduct and customs"),
+     "person": None},
+    {"id": "want-to-speak", "when": "room", "stop": "hearing",
+     "title": "Wanting to speak",
+     "know": ("From the court's own page: stand to let the judge "
+              "know speaking is wanted, and wait until the judge "
+              "acknowledges, then speak. Sit when the other side "
+              "is speaking. Wait for a turn and do not interrupt: "
+              "two voices at once cannot be heard or recorded."),
+     "ready": ["Write the first sentence of each point, so it is ready",
+               "Bring a notebook to write down things to answer later"],
+     "source": "room",
+     "check": ("Provincial Court of BC: Courtroom procedures, "
+               "conduct and customs"),
+     "person": None},
+    {"id": "opening", "when": "room", "stop": "hearing",
+     "title": "Your opening",
+     "know": ("The opening says the order being asked for and what "
+              "the proof will show. The opening itself is not "
+              "proof."),
+     "ready": ["Write the order being asked for, in one or two lines",
+               "List what each witness and paper will show"],
+     "source": "memo",
+     "check": "Memorandum on trial procedure, civil and family, page 4",
+     "person": None},
+    {"id": "own-story", "when": "room", "stop": "hearing",
+     "title": "Telling your own story",
+     "know": ("A person tells their own story with nobody asking "
+              "questions: in order, first-hand, facts only."),
+     "ready": ["Write the story as a list of dates and facts",
+               "Take out anything somebody else said, or mark whose it is"],
+     "source": "memo",
+     "check": ("Memorandum on trial procedure, civil and family, "
+               "pages 7 and 8"),
+     "person": None},
+    {"id": "show-a-paper", "when": "room", "stop": "hearing",
+     "title": "Showing the judge a paper",
+     "know": ("For the judge to see a paper, someone who knows it "
+              "says what it is, or both sides agree it can go in. "
+              "The court's page says: bring the original and at "
+              "least three copies of documents."),
+     "ready": ["Make the original and at least three copies of each paper",
+               "Write, for each paper, who can say what it is"],
+     "source": "memo",
+     "check": ("Memorandum on trial procedure, civil and family, "
+               "pages 4 and 5; Family Law Handbook, pages 130 and 131"),
+     "person": None},
+    {"id": "never-seen", "when": "room", "stop": "hearing",
+     "title": "They bring out something never seen before",
+     "know": ("No BC or Canadian official source found for this "
+              "yet (searched 2026-12-25). The exchange duties are "
+              "in the card 'Their papers come late, or never'. "
+              "Family duty counsel can be asked about it on the "
+              "day."),
+     "ready": ["Write down what the paper is and when it was first seen",
+               "Note that it was not given before the day"],
+     "source": None,
+     "check": "No source found yet (searched 2026-12-25)",
+     "person": "duty"},
+    {"id": "object", "when": "room", "stop": "hearing",
+     "title": "Objecting to a question or a paper",
+     "know": ("To object: stand at once, say so, give the reason, "
+              "and wait for the judge. Usual reasons from the "
+              "Memorandum: leading their own witness, several "
+              "questions at once, not relevant, arguing, repeating, "
+              "vague, hearsay, guessing, an opinion from someone "
+              "who is not an expert."),
+     "ready": ["Write the usual reasons on a card to have them at hand",
+               "Practise saying: 'I object -- that question asks the witness to guess.' (change the reason to fit)"],
+     "source": "memo",
+     "check": ("Memorandum on trial procedure, civil and family, "
+               "page 6; Family Law Handbook, pages 129 and 130"),
+     "person": None},
+    {"id": "objected-to", "when": "room", "stop": "hearing",
+     "title": "They object to you: how to answer",
+     "know": ("When the other side objects, the witness waits "
+              "until the judge decides. The BC Society of "
+              "Transition Houses guide on objections explains: "
+              "the person whose evidence or question was objected "
+              "to explains to the judge why it belongs in the "
+              "hearing."),
+     "ready": ["Write, for each main paper and question, one line on why it belongs",
+               "Practise stopping mid-sentence when an objection is made"],
+     "source": "bcsth",
+     "check": ("BC Society of Transition Houses: Objections to "
+               "Evidence; Memorandum on trial procedure, page 6"),
+     "person": None},
+    {"id": "question-not-allowed", "when": "room", "stop": "hearing",
+     "title": "A question is not allowed",
+     "know": ("If the judge does not allow a question, the judge "
+              "may tell the person to ask it another way."),
+     "ready": ["Write a second, simpler way to ask each important question"],
+     "source": "handbook",
+     "check": "Family Law Handbook, page 129",
+     "person": None},
+    {"id": "hearsay-repeat", "when": "room", "stop": "hearing",
+     "title": "Repeating what somebody else said",
+     "know": ("A witness repeating what somebody else said "
+              "usually does not count. There are exceptions. One "
+              "is for children: Rule 115 lets a trial judge admit "
+              "a child's evidence, including hearsay, in the way "
+              "the judge considers appropriate. The court's "
+              "hearsay page explains the rule and its exceptions."),
+     "ready": ["Mark each fact that came from somebody else",
+               "For each marked fact, write who can say it first-hand"],
+     "source": "hearsay",
+     "check": ("Provincial Court of BC: Hearsay evidence; "
+               "Provincial Court Family Rules, Rule 115"),
+     "person": None},
+    {"id": "opinion", "when": "room", "stop": "hearing",
+     "title": "Giving an opinion",
+     "know": ("A witness gives facts. An opinion is usually only "
+              "for an expert."),
+     "ready": ["Mark opinions in the story list and turn them into the facts under them"],
+     "source": "memo",
+     "check": ("Memorandum on trial procedure, civil and family, "
+               "pages 5 and 6"),
+     "person": None},
+    {"id": "question-other-side", "when": "room", "stop": "hearing",
+     "title": "Questioning the other side",
+     "know": ("Questioning the other side: the answer may be "
+              "suggested in the question. One short question at a "
+              "time. No arguing with the witness."),
+     "ready": ["Write questions one to a line, each short",
+               "Put the most important questions first"],
+     "source": "memo",
+     "check": ("Memorandum on trial procedure, civil and family, "
+               "page 7; Family Law Handbook, pages 127 and 128"),
+     "person": None},
+    {"id": "your-version", "when": "room", "stop": "hearing",
+     "title": "Putting your version to their witness",
+     "know": ("A version of events that will be told differently "
+              "later is put to that witness now, while they are "
+              "there to answer it."),
+     "ready": ["Write, for each witness, the points to put to them"],
+     "source": "memo",
+     "check": ("Memorandum on trial procedure, civil and family, "
+               "page 7; Family Law Handbook, page 128"),
+     "person": None},
+    {"id": "let-it-go-by", "when": "room", "stop": "hearing",
+     "title": "Letting something go by",
+     "know": ("If something the other side says is let go by, "
+              "the judge may accept it as true."),
+     "ready": ["Keep a running list during the hearing of points to answer",
+               "Write the answer to each point as it comes up"],
+     "source": "memo",
+     "check": "Memorandum on trial procedure, civil and family, page 7",
+     "person": None},
+    {"id": "rather-not-question", "when": "room", "stop": "hearing",
+     "title": "Rather not question that witness",
+     "know": "Nobody has to question a witness. Passing is allowed.",
+     "ready": ["Decide before the day which witnesses to question, and which to pass"],
+     "source": "memo",
+     "check": "Memorandum on trial procedure, civil and family, page 7",
+     "person": None},
+    {"id": "their-lawyer-questions-you", "when": "room", "stop": "hearing",
+     "title": "Their lawyer questions you",
+     "know": ("No BC or Canadian official source found for this "
+              "yet (searched 2026-12-25). The Handbook warns a "
+              "person's own witnesses about the other side's "
+              "questions (pages 127 and 128), but no source found "
+              "covers being questioned as the person in the case. "
+              "Family duty counsel can be asked before the day."),
+     "ready": ["Read the confirmed facts over, so dates and amounts are steady",
+               "Practise answering with the practise questions on this screen"],
+     "source": None,
+     "check": "No source found yet (searched 2026-12-25)",
+     "person": "duty"},
+    {"id": "didnt-understand", "when": "room", "stop": "hearing",
+     "title": "Not understanding the judge",
+     "know": ("The Memorandum: a person who did not understand "
+              "the judge can ask about procedure in open court."),
+     "ready": ["Practise the sentence: 'Your Honour, I did not understand. Please explain the procedure.'"],
+     "source": "memo",
+     "check": "Memorandum on trial procedure, civil and family, page 9",
+     "person": None},
+    {"id": "froze", "when": "room", "stop": "hearing",
+     "title": "Freezing, or getting upset: asking for a break",
+     "know": ("Only part of a source found: the court's support "
+              "person page covers bringing someone who can sit "
+              "with the person, take notes and sort papers. No "
+              "full official source found for asking for a break "
+              "(searched 2026-12-25). The words can be written on "
+              "a card today, in case speaking is hard on the day."),
+     "ready": ["Write the sentence for the support person card: 'Your Honour, I need a short break.'",
+               "Agree with the support person how they will pass the card or a note"],
+     "source": "support",
+     "check": ("Provincial Court of BC: Bringing a support person "
+               "to family court (part of the picture only)"),
+     "person": "duty"},
+    {"id": "case-named", "when": "room", "stop": "hearing",
+     "title": "They name a case never heard of",
+     "know": ("No BC or Canadian official source found for this "
+              "yet (searched 2026-12-25). The case itself can be "
+              "read free on CanLII, and Courthouse Libraries BC "
+              "can help find a decision. Write the case name down "
+              "exactly as it is said."),
+     "ready": ["Bring a notebook for writing case names down exactly",
+               "Write down who named the case, and when in the hearing"],
+     "source": None,
+     "check": "No source found yet (searched 2026-12-25)",
+     "person": "duty"},
+    {"id": "link-drops", "when": "room", "stop": "hearing",
+     "title": "The phone or video link drops",
+     "know": ("The court's remote attendance notice (NP 21) "
+              "covers taking part by phone or video. Family Law "
+              "in BC's page on Provincial Court remote proceedings "
+              "says: if a person is not clear what to do, call "
+              "the registry; and a person who misses a conference "
+              "or pre-trial application for a technical reason "
+              "still has to obey orders made in their absence."),
+     "ready": ["Write the registry phone number on the print page",
+               "Keep the phone charged and a charger at hand",
+               "Write down the names and times if the link drops"],
+     "source": "remote",
+     "check": ("Provincial Court Notice NP 21, Remote Attendance "
+               "in the Provincial Court; Family Law in BC: "
+               "Provincial Court remote proceedings"),
+     "person": "counter"},
+    {"id": "closing", "when": "room", "stop": "hearing",
+     "title": "Your closing",
+     "know": ("The closing uses only what the judge heard: the "
+              "order being asked for, and why, from the evidence "
+              "given."),
+     "ready": ["Keep the notes page during the hearing for the closing",
+               "Write the closing skeleton today: the order, then the strongest heard points"],
+     "source": "memo",
+     "check": ("Memorandum on trial procedure, civil and family, "
+               "pages 8 and 9"),
+     "person": None},
+    # ---------------------------------------------------------- after
+    {"id": "decides-another-day", "when": "after", "stop": "order",
+     "title": "The judge decides another day",
+     "know": ("The judge may decide another day instead of at the "
+              "end of the hearing. The court's family trial page "
+              "describes how a trial ends and how the decision "
+              "comes."),
+     "ready": ["Bring an envelope or folder for anything handed out at the end",
+               "Write down how the decision will come: in the room, in writing, or at the registry"],
+     "source": "trial",
+     "check": "Provincial Court of BC: Family trial",
+     "person": None},
+    {"id": "unsure-what-ordered", "when": "after", "stop": "order",
+     "title": "Not sure what was ordered",
+     "know": ("Rule 167: an order takes effect at the time it is "
+              "made unless ordered otherwise. Rule 168: if a party "
+              "is not represented, a clerk prepares the order, and "
+              "the registry provides a filed copy to each party "
+              "who gave an address for service."),
+     "ready": ["Read the filed copy against the notes page as soon as it comes",
+               "Write down the day the order was made"],
+     "source": "pcfr",
+     "check": ("Provincial Court Family Rules, Rules 167 and 168 "
+               "(BC Laws)"),
+     "person": None},
+    {"id": "written-order-differs", "when": "after", "stop": "order",
+     "title": "The written order says something different",
+     "know": ("Rule 170: any judge may correct, at any time, a "
+              "clerical mistake or omission in an order."),
+     "ready": ["Compare the written order with the notes page, line by line",
+               "Write each difference down with the page and line"],
+     "source": "pcfr",
+     "check": "Provincial Court Family Rules, Rule 170 (BC Laws)",
+     "person": None},
+    {"id": "order-without-you", "when": "after", "stop": "order",
+     "title": "An order made without you there",
+     "know": ("Rule 159: a judge may change, suspend or cancel an "
+              "order made in the absence of a party, if the judge "
+              "determines that the conditions in the rule are met. "
+              "The rule itself sets the conditions."),
+     "ready": ["Write down why the hearing was missed, with dates",
+               "Gather anything that shows the notice did not arrive"],
+     "source": "pcfr",
+     "check": "Provincial Court Family Rules, Rule 159 (BC Laws)",
+     "person": None},
+    {"id": "they-dont-follow", "when": "after", "stop": "after",
+     "title": "They do not follow the order",
+     "know": ("The court has its own page on enforcing family "
+              "orders. Support payments have an agency: the BC "
+              "Family Maintenance Agency can enforce support "
+              "orders."),
+     "ready": ["Keep a dated list of each time the order was not followed",
+               "Keep copies of messages about it"],
+     "source": "enforce",
+     "check": ("Provincial Court of BC: Enforcing family orders; "
+               "Provincial Court Family Rules, Rule 135; BC Family "
+               "Maintenance Agency"),
+     "person": None},
+    {"id": "things-changed", "when": "after", "stop": "after",
+     "title": "Things have changed since",
+     "know": ("Some orders can be changed when circumstances "
+              "change. The Family Law Act covers changing orders "
+              "at sections 47, 152 and 215."),
+     "ready": ["Keep a dated list of what has changed",
+               "Keep papers that show the change"],
+     "source": "fla",
+     "check": "Family Law Act, sections 47, 152 and 215",
+     "person": None},
+    {"id": "judge-got-it-wrong", "when": "after", "stop": "after",
+     "title": "The judge got it wrong",
+     "know": ("Section 233: a party may appeal an order of the "
+              "Provincial Court made under the Family Law Act to "
+              "the Supreme Court, except an interim order. The "
+              "time limit for starting an appeal is 40 days, "
+              "beginning on the day after the order is made. A "
+              "complaint about a judge's conduct is a different "
+              "thing from an appeal."),
+     "ready": ["Count the 40 days from the day after the order",
+               "Write the mistakes of law being pointed to, separate from disagreement with the result"],
+     "source": "fla",
+     "check": "Family Law Act, section 233",
+     "person": None},
+]
+
+_PREP_QUESTIONS = [
+    "What order are you asking for?",
+    "When did that happen?",
+    "How do you know that?",
+    "Is that in your papers?",
+    "What did you do next?",
+    "Why should I believe you about this?",
+    "What do you say to their version?",
+    "Have you ever said the opposite?",
+    "What would change your mind?",
+    "What is the most important thing here?",
+    "What have you left out?",
+]
+
+_PREP_WORDS = [
+    "relevant", "material", "prejudicial", "credibility",
+    "reliability", "inference", "speculation", "admission",
+    "concession", "burden", "onus", "standard of proof",
+    "jurisdiction", "limitation", "waiver", "estoppel",
+    "without prejudice", "final and interlocutory", "costs",
+    "stay", "leave", "remedy", "mitigation", "precedent",
+    "distinguish", "finding", "order",
+]
+
+_PREP_ROOM_RULES = [
+    "When the judge enters or leaves, the clerk says 'All rise'. Everyone stands, unless they have mobility issues.",
+    "Stand when speaking, and when the judge speaks to you. If standing is difficult, tell the judge and ask to sit.",
+    "Call a Provincial Court judge 'Your Honour' in court.",
+    "Stand to let the judge know speaking is wanted, and wait until the judge acknowledges. Sit when the other side is speaking.",
+    "Wait for a turn and do not interrupt. Two people speaking at once cannot be heard or recorded.",
+    "Never give a document or an exhibit directly to a witness or the judge. Pass it to the court clerk.",
+    "Bring the original and at least three copies of documents: for the judge, the other side, and you.",
+    "Questions for a lawyer or the other party go through the judge: 'Your Honour, could ... tell me ...?'",
+    "Everything said in court is recorded.",
+    "Judges can give basic information about court procedures. Judges cannot give legal advice.",
+]
+
+_PREP_STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS prep_card_state (
+    case_id TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    own_words TEXT NOT NULL DEFAULT '',
+    ticks_json TEXT NOT NULL DEFAULT '[]',
+    picked INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (case_id, card_id)
+)
+"""
+
+_PREP_NOTE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS prep_after_notes (
+    note_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    words TEXT NOT NULL DEFAULT '',
+    said_by TEXT NOT NULL DEFAULT '',
+    decided TEXT NOT NULL DEFAULT '',
+    from_memory INTEGER NOT NULL DEFAULT 0,
+    from_when TEXT NOT NULL DEFAULT '',
+    dates_json TEXT NOT NULL DEFAULT '[]',
+    created_on TEXT NOT NULL
+)
+"""
+
+
+def _prep_conn(db_path):
+    conn = core.open_uclrcde_db(db_path)
+    conn.executescript(_PREP_STATE_SCHEMA)
+    conn.executescript(_PREP_NOTE_SCHEMA)
+    return conn
+
+
+def _prep_text(value, field):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("The %s must be written out." % field)
+    return value.strip()
+
+
+def _prep_date(value, field):
+    text = _prep_text(value, field)
+    try:
+        datetime.date.fromisoformat(text)
+    except ValueError:
+        raise ValueError("The %s must be a real date, written "
+                         "YYYY-MM-DD." % field)
+    return text
+
+
+def _prep_card(card_id):
+    for card in _PREP_CARDS:
+        if card["id"] == card_id:
+            return card
+    raise ValueError("Unknown preparation card: %r" % (card_id,))
+
+
+def _prep_stop_number(stop):
+    return _PREP_STOP_ORDER.index(stop) + 1
+
+
+def _prep_sorted(cards):
+    return sorted(cards, key=lambda card: (
+        _PREP_WHEN_ORDER.index(card["when"]),
+        _prep_stop_number(card["stop"])))
+
+
+def _prep_card_view(card, state=None):
+    source = None
+    if card["source"] is not None:
+        source = dict(_PREP_SOURCES[card["source"]])
+    person = None
+    if card["person"] is not None:
+        person = dict(_PREP_PEOPLE[card["person"]])
+    view = {
+        "card_id": card["id"], "when": card["when"],
+        "stop": card["stop"], "stop_number": _prep_stop_number(card["stop"]),
+        "title": card["title"], "know": card["know"],
+        "ready": list(card["ready"]),
+        "banner": _PREP_BANNER, "status": "NOT CHECKED",
+        "source": source, "no_source": source is None,
+        "check": card["check"], "person": person,
+        "own_words": "", "ticks": [False] * len(card["ready"]),
+        "picked": False,
+    }
+    if state is not None:
+        view["own_words"] = state["own_words"]
+        ticks = _prove_json.loads(state["ticks_json"])
+        view["ticks"] = [bool(ticks[i]) if i < len(ticks) else False
+                         for i in range(len(card["ready"]))]
+        view["picked"] = bool(state["picked"])
+    return view
+
+
+def _prep_state(conn, case_id, card_id):
+    row = conn.execute(
+        "SELECT own_words, ticks_json, picked FROM prep_card_state"
+        " WHERE case_id = ? AND card_id = ?", (case_id, card_id)).fetchone()
+    if row is None:
+        return {"own_words": "", "ticks_json": "[]", "picked": 0}
+    return {"own_words": row[0], "ticks_json": row[1], "picked": row[2]}
+
+
+def _prep_save_state(conn, case_id, card_id, own_words, ticks, picked):
+    conn.execute(
+        "INSERT INTO prep_card_state (case_id, card_id, own_words,"
+        " ticks_json, picked) VALUES (?, ?, ?, ?, ?)"
+        " ON CONFLICT(case_id, card_id) DO UPDATE SET"
+        " own_words = excluded.own_words,"
+        " ticks_json = excluded.ticks_json, picked = excluded.picked",
+        (case_id, card_id, own_words,
+         _prove_json.dumps([bool(tick) for tick in ticks]),
+         1 if picked else 0))
+
+
+def prep_info():
+    return {
+        "status": "OK", "cards": len(_PREP_CARDS),
+        "sources": {key: dict(value)
+                    for key, value in _PREP_SOURCES.items()},
+        "people": {key: dict(value)
+                   for key, value in _PREP_PEOPLE.items()},
+        "questions": list(_PREP_QUESTIONS),
+        "words": list(_PREP_WORDS),
+        "guide_topic": _PREP_GUIDE_TOPIC,
+        "banner": _PREP_BANNER,
+        "no_source_cards": [card["id"] for card in _PREP_CARDS
+                            if card["source"] is None],
+        "note": ("Every card stays NOT CHECKED until a lawyer "
+                 "signs it. The signing machinery is the practice "
+                 "guide machinery in uclrcde_law_math."),
+        "never_line": package_info()["never_line"],
+        "notice": core.LEGAL_INFORMATION_NOTICE,
+    }
+
+
+def prep_cards(db_path, case_id=None, only_fits=False):
+    states = {}
+    if case_id is not None:
+        case_id = _prep_text(case_id, "case id")
+        conn = _prep_conn(db_path)
+        try:
+            conn.execute(_PREP_STATE_SCHEMA)
+            conn.commit()
+            rows = conn.execute(
+                "SELECT card_id, own_words, ticks_json, picked"
+                " FROM prep_card_state WHERE case_id = ?",
+                (case_id,)).fetchall()
+            states = {row[0]: {"own_words": row[1],
+                               "ticks_json": row[2],
+                               "picked": row[3]} for row in rows}
+        finally:
+            conn.close()
+    views = [_prep_card_view(card, states.get(card["id"]))
+             for card in _prep_sorted(_PREP_CARDS)]
+    if only_fits:
+        if case_id is None:
+            raise ValueError("Picking cards that fit a case needs a case.")
+        views = [view for view in views if view["picked"]]
+    return {"status": "OK", "case_id": case_id,
+            "only_fits": bool(only_fits), "cards": views,
+            "banner": _PREP_BANNER,
+            "never_line": package_info()["never_line"],
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def _prep_mutate(db_path, case_id, card_id, change):
+    case_id = _prep_text(case_id, "case id")
+    card = _prep_card(card_id)
+    conn = _prep_conn(db_path)
+    try:
+        conn.execute(_PREP_STATE_SCHEMA)
+        state = _prep_state(conn, case_id, card_id)
+        ticks = _prove_json.loads(state["ticks_json"])
+        ticks = [bool(ticks[i]) if i < len(ticks) else False
+                 for i in range(len(card["ready"]))]
+        own_words, ticks, picked = change(state["own_words"], ticks,
+                                          bool(state["picked"]))
+        _prep_save_state(conn, case_id, card_id, own_words, ticks, picked)
+        conn.commit()
+        return _prep_card_view(card, {"own_words": own_words,
+                                      "ticks_json":
+                                          _prove_json.dumps(ticks),
+                                      "picked": 1 if picked else 0})
+    finally:
+        conn.close()
+
+
+def prep_set_own_words(db_path, case_id, card_id, text):
+    text = _prep_text(text, "your own words")
+    if len(text) > 600:
+        raise ValueError("Your own words are one or two sentences; "
+                         "this is longer than 600 characters.")
+
+    def change(own_words, ticks, picked):
+        return text, ticks, picked
+
+    return {"status": "OK",
+            "card": _prep_mutate(db_path, case_id, card_id, change),
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def prep_set_tick(db_path, case_id, card_id, tick_index, done):
+    if type(tick_index) is not int:
+        raise ValueError("The tick number must be a whole number.")
+    card = _prep_card(card_id)
+    if not 0 <= tick_index < len(card["ready"]):
+        raise ValueError("This card has no tick number %d." % tick_index)
+    if type(done) is not bool:
+        raise ValueError("A tick is either done or not done.")
+
+    def change(own_words, ticks, picked):
+        ticks[tick_index] = done
+        return own_words, ticks, picked
+
+    return {"status": "OK",
+            "card": _prep_mutate(db_path, case_id, card_id, change),
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def prep_set_picked(db_path, case_id, card_id, picked):
+    if type(picked) is not bool:
+        raise ValueError("A card either fits this case or it does not.")
+
+    def change(own_words, ticks, was_picked):
+        return own_words, ticks, picked
+
+    return {"status": "OK",
+            "card": _prep_mutate(db_path, case_id, card_id, change),
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def _prep_fact_corpus(db_path, case_id):
+    conn = _prove_conn(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT facts_json FROM prove_sheets WHERE case_id = ?",
+            (case_id,)).fetchall()
+    finally:
+        conn.close()
+    facts = []
+    for (facts_json,) in rows:
+        facts.extend(_prove_json.loads(facts_json))
+    return facts
+
+
+def prep_practice(db_path, case_id, question, answer):
+    """Check a practise answer against the confirmed facts.
+
+    The answer is compared and returned; it is never stored, and
+    nothing here gives a mark or writes the answer for the person.
+    """
+    case_id = _prep_text(case_id, "case id")
+    question = _prep_text(question, "practice question")
+    if question not in _PREP_QUESTIONS:
+        raise ValueError("That is not one of the practice questions.")
+    answer = _prep_text(answer, "answer")
+    facts = _prep_fact_corpus(db_path, case_id)
+    folded = "\n".join(facts).casefold()
+    in_facts = []
+    not_in_facts = []
+    found = []
+    for regex in _PKG_DATE_RES:
+        for match in regex.findall(answer):
+            found.append(("date", match))
+    for match in _PKG_AMOUNT_RE.findall(answer):
+        found.append(("amount", match))
+    for match in _PKG_QUOTE_RE.findall(answer):
+        found.append(("quote", match))
+    seen = set()
+    for kind, text in found:
+        if text in seen:
+            continue
+        seen.add(text)
+        if text.casefold() in folded:
+            in_facts.append({"kind": kind, "text": text})
+        else:
+            not_in_facts.append({"kind": kind, "text": text})
+    return {
+        "status": "OK", "case_id": case_id, "question": question,
+        "in_facts": in_facts, "not_in_facts": not_in_facts,
+        "facts_checked": len(facts),
+        "note": ("Compared with the confirmed facts on this case's "
+                 "prove sheets. The answer is not kept, and no "
+                 "mark is given. Writing the answer stays with "
+                 "the person."),
+        "never_line": package_info()["never_line"],
+        "notice": core.LEGAL_INFORMATION_NOTICE,
+    }
+
+
+_PREP_PAGE_LINES = 46
+_PREP_LINE_WIDTH = 88
+
+
+def _prep_wrap(lines, text, indent=""):
+    import textwrap as _tw
+    wrapped = _tw.wrap(text, width=_PREP_LINE_WIDTH - len(indent)) or [""]
+    for line in wrapped:
+        lines.append(indent + line)
+
+
+def _prep_page(lines, heading):
+    if len(lines) > _PREP_PAGE_LINES:
+        raise ValueError(
+            "%s does not fit on one page (%d lines over the "
+            "%d-line page). Shorten the words and try again."
+            % (heading, len(lines) - _PREP_PAGE_LINES,
+               _PREP_PAGE_LINES))
+    for line in lines:
+        if len(line) > _PREP_LINE_WIDTH:
+            raise ValueError("%s has a line longer than the page "
+                             "width." % heading)
+    return "\n".join(lines)
+
+
+def prep_print(db_path, case_id, order_wanted, points,
+               paper_locations, other_side_best, card_ids=None):
+    case_id = _prep_text(case_id, "case id")
+    order_wanted = _prep_text(order_wanted, "the order you want")
+    other_side_best = _prep_text(other_side_best,
+                                  "the best point on the other side")
+    if not isinstance(points, (list, tuple)):
+        raise ValueError("The points must be a list.")
+    points = [_prep_text(point, "point") for point in points]
+    if not 3 <= len(points) <= 5:
+        raise ValueError("Page 1 carries three to five points.")
+    if not isinstance(paper_locations, (list, tuple)):
+        raise ValueError("Where each paper is must be a list.")
+    paper_locations = [_prep_text(place, "paper location")
+                       for place in paper_locations]
+    cards = prep_cards(db_path, case_id)["cards"]
+    by_id = {card["card_id"]: card for card in cards}
+    if card_ids is None:
+        chosen = [card for card in cards
+                  if card["picked"] and card["own_words"]]
+    else:
+        chosen = []
+        for card_id in card_ids:
+            card_id = _prep_text(card_id, "card id")
+            if card_id not in by_id:
+                raise ValueError("Unknown preparation card: %r"
+                                 % (card_id,))
+            chosen.append(by_id[card_id])
+    page1 = ["For the hearing -- page 1 of 2", ""]
+    _prep_wrap(page1, "The order I am asking for:")
+    _prep_wrap(page1, order_wanted, indent="  ")
+    page1.append("")
+    _prep_wrap(page1, "My points:")
+    for number, point in enumerate(points, 1):
+        _prep_wrap(page1, "%d. %s" % (number, point), indent="  ")
+    page1.append("")
+    _prep_wrap(page1, "Where each paper is:")
+    if paper_locations:
+        for place in paper_locations:
+            _prep_wrap(page1, "- " + place, indent="  ")
+    else:
+        _prep_wrap(page1, "(nothing written yet)", indent="  ")
+    page1.append("")
+    _prep_wrap(page1, "My own words, for the cards I picked:")
+    if chosen:
+        for card in chosen:
+            _prep_wrap(page1, card["title"] + ":", indent="  ")
+            _prep_wrap(page1, card["own_words"] or "(not written yet)",
+                       indent="    ")
+    else:
+        _prep_wrap(page1, "(no cards picked yet)", indent="  ")
+    page1.append("")
+    _prep_wrap(page1, "The best point on the other side:")
+    _prep_wrap(page1, other_side_best, indent="  ")
+    page1.append("")
+    _prep_wrap(page1, "Every card on the preparation screen says: "
+               + _PREP_BANNER + " Every card stays NOT CHECKED "
+               "until a lawyer signs it.")
+    page2 = ["The court's own rules for the room -- page 2 of 2", ""]
+    for rule in _PREP_ROOM_RULES:
+        _prep_wrap(page2, "- " + rule)
+    page2.append("")
+    _prep_wrap(page2, "From the court's own page: Courtroom "
+               "procedures, conduct and customs (Provincial Court "
+               "of British Columbia), read 2026-12-25. Status: "
+               "NOT CHECKED.")
+    return {"status": "OK", "case_id": case_id,
+            "pages": [_prep_page(page1, "Page 1"),
+                      _prep_page(page2, "Page 2")],
+            "page_lines": _PREP_PAGE_LINES,
+            "line_width": _PREP_LINE_WIDTH,
+            "never_line": package_info()["never_line"],
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def _prep_today(today):
+    if today is None:
+        return datetime.date.today().isoformat()
+    return _prep_date(today, "date")
+
+
+def prep_record_note(db_path, case_id, words, said_by, decided,
+                     from_memory, today=None):
+    case_id = _prep_text(case_id, "case id")
+    words = _prep_text(words, "what was said")
+    said_by = _prep_text(said_by, "who said it")
+    decided = _prep_text(decided, "what was decided")
+    if type(from_memory) is not bool:
+        raise ValueError("Say whether the words are exact or from memory.")
+    created_on = _prep_today(today)
+    conn = _prep_conn(db_path)
+    try:
+        conn.execute(_PREP_NOTE_SCHEMA)
+        cursor = conn.execute(
+            "INSERT INTO prep_after_notes (case_id, kind, words,"
+            " said_by, decided, from_memory, created_on)"
+            " VALUES (?, 'note', ?, ?, ?, ?, ?)",
+            (case_id, words, said_by, decided,
+             1 if from_memory else 0, created_on))
+        note_id = cursor.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "OK", "note_id": note_id, "case_id": case_id,
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def prep_record_order(db_path, case_id, what_it_says, from_when,
+                      dates, today=None):
+    case_id = _prep_text(case_id, "case id")
+    what_it_says = _prep_text(what_it_says, "what the order says")
+    from_when = _prep_text(from_when, "from when the order runs")
+    if not isinstance(dates, (list, tuple)):
+        raise ValueError("The order's dates must be a list.")
+    checked_dates = []
+    for entry in dates:
+        if not isinstance(entry, dict):
+            raise ValueError("Each date needs the date and where it comes from.")
+        day = _prep_date(_prep_text(entry.get("date"), "date"),
+                          "date")
+        comes_from = _prep_text(entry.get("comes_from"),
+                                 "where the date comes from")
+        checked_dates.append({"date": day, "comes_from": comes_from})
+    created_on = _prep_today(today)
+    conn = _prep_conn(db_path)
+    try:
+        conn.execute(_PREP_NOTE_SCHEMA)
+        cursor = conn.execute(
+            "INSERT INTO prep_after_notes (case_id, kind, words,"
+            " from_when, dates_json, created_on)"
+            " VALUES (?, 'order', ?, ?, ?, ?)",
+            (case_id, what_it_says, from_when,
+             _prove_json.dumps(checked_dates), created_on))
+        note_id = cursor.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "OK", "note_id": note_id, "case_id": case_id,
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def prep_after_view(db_path, case_id):
+    case_id = _prep_text(case_id, "case id")
+    conn = _prep_conn(db_path)
+    try:
+        conn.execute(_PREP_NOTE_SCHEMA)
+        conn.commit()
+        rows = conn.execute(
+            "SELECT note_id, kind, words, said_by, decided,"
+            " from_memory, from_when, dates_json, created_on"
+            " FROM prep_after_notes WHERE case_id = ?"
+            " ORDER BY note_id", (case_id,)).fetchall()
+    finally:
+        conn.close()
+    notes = []
+    orders = []
+    for row in rows:
+        entry = {"note_id": row[0], "kind": row[1],
+                 "created_on": row[8]}
+        if row[1] == "note":
+            entry.update({
+                "words": row[2],
+                "words_kind": ("from memory" if row[5]
+                               else "exact words"),
+                "said_by": row[3], "decided": row[4]})
+            notes.append(entry)
+        else:
+            entry.update({
+                "what_it_says": row[2], "from_when": row[6],
+                "dates": _prove_json.loads(row[7])})
+            orders.append(entry)
+    return {"status": "OK", "case_id": case_id, "notes": notes,
+            "orders": orders,
+            "never_line": package_info()["never_line"],
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def prep_guides(db_path):
+    import uclrcde_law_math as _law_math
+    return _law_math.practice_guides_for(db_path, _PREP_GUIDE_TOPIC)
+
+
+def prep_import_guide(db_path, guide):
+    import uclrcde_law_math as _law_math
+    if not isinstance(guide, dict):
+        raise ValueError("The guide must be an object.")
+    guide = dict(guide)
+    guide["topic"] = _PREP_GUIDE_TOPIC
+    return _law_math.import_practice_guide(db_path, guide)
+
+
+def prep_sign_guide(db_path, guide_id, signed_by, signed_on):
+    import uclrcde_law_math as _law_math
+    return _law_math.sign_practice_guide(db_path, guide_id,
+                                         signed_by, signed_on)

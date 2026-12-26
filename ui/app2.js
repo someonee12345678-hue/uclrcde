@@ -1308,6 +1308,120 @@
     out.push("", list.registry_line, list.never_line);
     el("package-checklist").textContent = out.join("\n");
   });
+  // B26 job 5 (apccs #610): be ready for anything that could happen.
+  const renderPrepCards = view => {
+    const box = el("prep-cards");
+    box.replaceChildren();
+    for (const card of view.cards || []) {
+      const article = node("article");
+      article.append(node("h3", card.title));
+      article.append(node("p", card.banner + " (" + card.when + ", stop " + card.stop_number + " on the map)"));
+      article.append(node("p", card.know));
+      if (card.source) {
+        article.append(node("p", "Source: " + card.source.name + " — " + card.source.owner + ". Checked " + (card.source.checked || "?") + ". " + card.source.status + "."));
+        article.append(node("p", "Where to check it: " + card.check));
+      } else {
+        article.append(node("p", "No source found yet. " + card.check + "."));
+      }
+      if (card.person) article.append(node("p", "A person to call: " + card.person.name + " (" + card.person.owner + ") — " + card.person.note));
+      (card.ready || []).forEach((tick, index) => {
+        const label = node("label");
+        const box2 = node("input");
+        box2.type = "checkbox";
+        box2.checked = !!(card.ticks || [])[index];
+        box2.addEventListener("change", async () => { await workspace("prep_tick", {card_id: card.card_id, tick: index, done: box2.checked}); });
+        label.append(box2, document.createTextNode(" " + tick));
+        article.append(label);
+      });
+      const words = node("textarea");
+      words.rows = 2;
+      words.maxLength = 600;
+      words.value = card.own_words || "";
+      words.setAttribute("aria-label", "Your own words for: " + card.title);
+      article.append(words);
+      const save = node("button", "Save my own words");
+      save.addEventListener("click", async () => { await workspace("prep_own_words", {card_id: card.card_id, text: words.value}); await loadPrepCards(); });
+      article.append(save);
+      const pickLabel = node("label");
+      const pick = node("input");
+      pick.type = "checkbox";
+      pick.checked = !!card.picked;
+      pick.addEventListener("change", async () => { await workspace("prep_pick", {card_id: card.card_id, picked: pick.checked}); });
+      pickLabel.append(pick, document.createTextNode(" This fits my case"));
+      article.append(pickLabel);
+      box.append(article);
+    }
+  };
+  const loadPrepCards = async () => {
+    renderPrepCards(await workspace("prep_cards", {only_fits: el("prep-fit-only").checked}));
+  };
+  const loadPrepInfo = async () => {
+    const info = await workspace("prep_info");
+    const box = el("prep-sources");
+    box.replaceChildren();
+    box.append(node("p", info.note));
+    for (const key of Object.keys(info.sources || {})) {
+      const s = info.sources[key];
+      box.append(node("p", s.name + " — " + s.owner + ". " + s.status + ". " + (s.note || "")));
+    }
+    const select = el("prep-question");
+    select.replaceChildren();
+    for (const q of info.questions || []) {
+      const option = node("option", q);
+      option.value = q;
+      select.append(option);
+    }
+    const words = el("prep-words");
+    words.replaceChildren();
+    words.append(node("p", (info.words || []).join(", ")));
+  };
+  on(el("prep-load-go"), loadPrepCards);
+  on(el("prep-fit-only"), loadPrepCards);
+  on(el("prep-practice-go"), async () => {
+    const result = await workspace("prep_practice", {question: el("prep-question").value, answer: el("prep-answer").value});
+    const out = [result.note, "", "Matches your confirmed facts:"];
+    for (const item of result.in_facts || []) out.push("  " + item.kind + ": " + item.text);
+    if (!(result.in_facts || []).length) out.push("  (none found)");
+    out.push("Not in your confirmed facts:");
+    for (const item of result.not_in_facts || []) out.push("  " + item.kind + ": " + item.text);
+    if (!(result.not_in_facts || []).length) out.push("  (none)");
+    el("prep-practice-result").textContent = out.join("\n");
+  });
+  on(el("prep-print-go"), async () => {
+    const points = el("prep-points").value.split("\n").map(s => s.trim()).filter(Boolean);
+    const papers = el("prep-papers").value.split("\n").map(s => s.trim()).filter(Boolean);
+    const built = await workspace("prep_print", {order_wanted: el("prep-order-wanted").value, points, paper_locations: papers, other_side_best: el("prep-other-best").value});
+    el("prep-print-page1").textContent = built.pages[0];
+    el("prep-print-page2").textContent = built.pages[1];
+  });
+  on(el("prep-note-go"), async () => {
+    await workspace("prep_note", {words: el("prep-note-words").value, said_by: el("prep-note-saidby").value, decided: el("prep-note-decided").value, from_memory: el("prep-note-memory").checked});
+    await loadPrepAfter();
+  });
+  on(el("prep-order-go"), async () => {
+    const dates = el("prep-order-dates").value.split("\n").map(s => s.trim()).filter(Boolean).map(line => {
+      const parts = line.split("|");
+      return {date: (parts[0] || "").trim(), comes_from: (parts[1] || "").trim()};
+    });
+    await workspace("prep_order", {what_it_says: el("prep-order-says").value, from_when: el("prep-order-from").value, dates});
+    await loadPrepAfter();
+  });
+  const loadPrepAfter = async () => {
+    const view = await workspace("prep_after", {});
+    const out = [];
+    for (const note of view.notes || []) {
+      out.push("Note (" + note.words_kind + "): " + note.words);
+      out.push("  Said by: " + note.said_by + ". Decided: " + note.decided);
+    }
+    for (const order of view.orders || []) {
+      out.push("Order: " + order.what_it_says);
+      out.push("  From when: " + order.from_when);
+      for (const d of order.dates || []) out.push("  Date " + d.date + " — comes from: " + d.comes_from);
+    }
+    el("prep-after-view").textContent = out.join("\n") || "(nothing kept yet)";
+  };
+  on(el("prep-after-go"), loadPrepAfter);
+  loadPrepInfo();
   loadPackageInfo();
   loadProveOrder();
   loadHomeLists();

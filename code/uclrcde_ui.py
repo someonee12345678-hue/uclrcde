@@ -2722,3 +2722,73 @@ def _workspace(config: dict, data: dict) -> dict:
     return home.package_checklist(db, data["case_id"], package_id,
                                   ticks=data.get("ticks"),
                                   recipients=data.get("recipients"))
+
+
+# ---------------------------------------------------------------- B26 job 5: be ready for anything (apccs #610)
+# Existing bytes above are unchanged. New ops: prep_info (the card
+# catalogue, sources, practice questions and words to know),
+# prep_cards (the cards for a case, or only the ones that fit),
+# prep_own_words, prep_tick and prep_pick (the person's own work on
+# a card -- hiding a card never deletes it), prep_practice (an
+# answer checked against the confirmed facts; the answer is never
+# stored and no mark is given), prep_print (the two pages for the
+# room), prep_note and prep_order (the after page), prep_after,
+# prep_guides, prep_import_guide and prep_sign_guide (the practice
+# guide signing machinery from uclrcde_law_math). Every other op
+# goes to the previous layer unchanged.
+
+_B26J5_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B26 job 5 layer: preparation ops; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op not in ("prep_info", "prep_cards", "prep_own_words",
+                  "prep_tick", "prep_pick", "prep_practice",
+                  "prep_print", "prep_note", "prep_order",
+                  "prep_after", "prep_guides", "prep_import_guide",
+                  "prep_sign_guide"):
+        return _B26J5_PREV_WORKSPACE(config, data)
+    import uclrcde_home as home
+
+    db = config["db_path"]
+    if op == "prep_info":
+        return home.prep_info()
+    if op == "prep_cards":
+        return home.prep_cards(db, data.get("case_id"),
+                               only_fits=bool(data.get("only_fits")))
+    if op == "prep_own_words":
+        return home.prep_set_own_words(db, data["case_id"],
+                                       data["card_id"], data["text"])
+    if op == "prep_tick":
+        return home.prep_set_tick(db, data["case_id"], data["card_id"],
+                                  data["tick"], data["done"])
+    if op == "prep_pick":
+        return home.prep_set_picked(db, data["case_id"],
+                                    data["card_id"], data["picked"])
+    if op == "prep_practice":
+        return home.prep_practice(db, data["case_id"], data["question"],
+                                  data["answer"])
+    if op == "prep_print":
+        return home.prep_print(db, data["case_id"], data["order_wanted"],
+                               data["points"], data["paper_locations"],
+                               data["other_side_best"],
+                               card_ids=data.get("card_ids"))
+    if op == "prep_note":
+        return home.prep_record_note(db, data["case_id"], data["words"],
+                                     data["said_by"], data["decided"],
+                                     data["from_memory"],
+                                     today=data.get("today"))
+    if op == "prep_order":
+        return home.prep_record_order(db, data["case_id"],
+                                      data["what_it_says"],
+                                      data["from_when"], data["dates"],
+                                      today=data.get("today"))
+    if op == "prep_after":
+        return home.prep_after_view(db, data["case_id"])
+    if op == "prep_guides":
+        return home.prep_guides(db)
+    if op == "prep_import_guide":
+        return home.prep_import_guide(db, data["guide"])
+    return home.prep_sign_guide(db, data["guide_id"], data["signed_by"],
+                                data["signed_on"])
