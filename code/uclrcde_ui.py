@@ -2469,3 +2469,36 @@ def _workspace(config: dict, data: dict) -> dict:
     if op == "route_intake":
         return route.route_intake(data.get("answers") or {})
     return route.load_route(config["db_path"], data["case_id"])
+
+
+# ---------------------------------------------------------------- B26 job 2a: the home page ask box (apccs #607)
+# Existing bytes above are unchanged. New ops: home_ask (a question in
+# everyday words -> the top three rules, a plain refusal, or an honest
+# no-match), home_load_list (load the plain-word list as uncertified),
+# home_glossary (the court-word list), home_whos_who, home_unanswered
+# (questions that found nothing, kept on the phone) and home_feedback
+# (those questions with private details left out). Every other op goes
+# to the previous layer unchanged.
+
+_B26J2_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B26 job 2a layer: home page ops; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op not in ("home_ask", "home_load_list", "home_glossary", "home_whos_who",
+                  "home_unanswered", "home_feedback"):
+        return _B26J2_PREV_WORKSPACE(config, data)
+    import uclrcde_home as home
+
+    if op == "home_glossary":
+        return home.glossary()
+    if op == "home_whos_who":
+        return home.whos_who()
+    if op == "home_load_list":
+        return home.load_plain_word_list(config["db_path"], data["case_id"])
+    if op == "home_ask":
+        return home.ask_in_your_own_words(config["db_path"], data["case_id"], data["question"])
+    if op == "home_unanswered":
+        return home.unanswered_questions(config["db_path"], data["case_id"])
+    return home.feedback_payload(config["db_path"], data["case_id"])

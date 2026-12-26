@@ -990,4 +990,53 @@
       } catch (e) { say(pvOut, [e.message]); }
     });
   }
+  // B26 job 2a (apccs #607): the home page — ask in your own words,
+  // the court-word list and who's who.
+  const renderHomeAnswers = result => {
+    const box = el("home-answers");
+    box.replaceChildren();
+    if (result.status === "REFUSED" || result.status === "NO_MATCH") {
+      box.append(node("p", result.message));
+      if (result.person) box.append(node("p", "A person who can help: " + result.person.name + (result.person.phone ? " — " + result.person.phone : "")));
+      if (result.map && result.map.stops) box.append(node("p", "The map: " + result.map.stops.join(" · ")));
+      return;
+    }
+    for (const shown of result.matched || []) {
+      box.append(node("p", "Your words led here: “" + shown.everyday + "” — the law's words: " + shown.laws_words + " (" + shown.shown_as + ")."));
+    }
+    for (const answer of result.answers || []) {
+      const item = node("article");
+      item.append(node("h3", answer.rule));
+      item.append(node("p", answer.text));
+      item.append(node("p", "Date: " + answer.date));
+      if (answer.matched_via) item.append(node("p", "Found by your words: " + answer.matched_via.everyday + " (" + answer.matched_via.shown_as + ")"));
+      if (answer.guide) item.append(node("p", "A guide that explains it: " + answer.guide.name));
+      if (answer.person) item.append(node("p", "A person who can help: " + answer.person.name));
+      box.append(item);
+    }
+  };
+  on(el("home-ask-go"), async () => {
+    renderHomeAnswers(await workspace("home_ask", {question: el("home-q").value}));
+  });
+  const loadHomeLists = async () => {
+    try {
+      const glossary = await workspace("home_glossary");
+      const box = el("home-glossary");
+      box.replaceChildren();
+      for (const entry of glossary.words || []) {
+        const item = node("details");
+        item.append(node("summary", entry.word), node("p", entry.meaning + " (Source: " + entry.source_name + " — " + entry.status + ".)"));
+        box.append(item);
+      }
+      const whos = await workspace("home_whos_who");
+      const people = el("home-whos");
+      people.replaceChildren();
+      for (const person of whos.people || []) {
+        const item = node("article");
+        item.append(node("h3", person.role), node("p", "Can tell you: " + person.can_tell_you), node("p", "Can't tell you: " + person.cannot_tell_you));
+        people.append(item);
+      }
+    } catch (error) { /* the lists are read from this phone; a failed load leaves the sections empty */ }
+  };
+  loadHomeLists();
 })();
