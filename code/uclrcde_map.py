@@ -283,3 +283,63 @@ def map_page_html(model):
         parts.append("</ul>")
     parts.append("</section>")
     return "".join(parts)
+
+
+# ---------------------------------------------------------------- B26 job 1c: step assignment by earliest match (apccs #606)
+# The first real route has more than one step for some stops (apply and
+# reply both belong to stop 4; witnesses and experts both belong to
+# stop 9). A step now goes to the stop whose match word appears earliest
+# in the step's name, and a stop with several steps shows them together.
+# The function below replaces build_case_map; the original stays above.
+
+def _assign_steps(stops, steps):
+    """Assign each recorded step to one stop: the stop whose match word
+    appears earliest in the step's name (ties go to the earlier stop).
+    Returns {stop_id: [step, ...]} in route order."""
+    assigned = {stop["id"]: [] for stop in stops}
+    for step in steps:
+        name = step["name"].lower()
+        best = None
+        for stop in stops:
+            hits = [name.find(word) for word in stop["match"]]
+            hits = [h for h in hits if h >= 0]
+            if hits and (best is None or min(hits) < best[0]):
+                best = (min(hits), stop["id"])
+        if best is not None:
+            assigned[best[1]].append(step)
+    return assigned
+
+
+def build_case_map(db_path, case_id):
+    """View two, with the 1c step assignment: the twelve stops for one
+    case, each stop's rules combined from every recorded step that
+    belongs to it."""
+    library = _library_by_id()
+    steps = recorded_route_steps(db_path)
+    assigned = _assign_steps(STOPS, steps)
+    checks = _self_checks(db_path, case_id)
+    stops = []
+    without_rule = []
+    for stop in STOPS:
+        mine = assigned[stop["id"]]
+        if mine:
+            rule = {"name": " · ".join(s["name"] for s in mine),
+                    "needs": [need for s in mine
+                              for need in s.get("needs", [])]}
+        else:
+            rule = None
+            without_rule.append(stop["id"])
+        court_page = library.get(stop["court_page"])
+        guide = library.get(stop["guide"])
+        stops.append({
+            "n": stop["n"], "id": stop["id"], "title": stop["title"],
+            "what": stop["what"], "rule": rule,
+            "court_page": court_page, "guide": guide,
+            "person": library.get(stop["person"]),
+            "check_it_yourself": {
+                "sources": [s["name"] for s in (court_page, guide) if s],
+                "ticked_on": checks.get(stop["id"]),
+            },
+        })
+    return {"stops": stops, "stops_without_rule": without_rule,
+            "what_if": WHAT_IF}
