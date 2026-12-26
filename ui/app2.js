@@ -1090,6 +1090,67 @@
     note(result.status === "RECORDED" ? "Finding recorded with its source." : "That branch already came back: " + result.finding);
     await renderHome2b();
   });
+  // B26 job 3a (apccs #608): what do I have to prove?
+  let proveSheetId = null;
+  const renderProve = view => {
+    proveSheetId = view.sheet_id;
+    const box = el("prove-lines");
+    box.replaceChildren();
+    box.append(node("p", "The law, from " + view.doc_id + ", section " + view.section_label + " — split check: " + view.check_status));
+    box.append(node("p", view.section_text));
+    for (const line of view.lines || []) {
+      const item = node("article");
+      item.append(node("h3", "Line " + line.line_id));
+      item.append(node("p", line.text));
+      if (line.markers && line.markers.length) item.append(node("p", "Marked words: " + line.markers.join(", ")));
+      if (line.join_to_next) item.append(node("p", "Joined to the next part by: " + line.join_to_next));
+      if (line.needs_one_of) item.append(node("p", "Parts joined by 'or': you need one of " + line.needs_one_of.join(", ") + "."));
+      item.append(node("p", "Proof state: " + line.status));
+      box.append(item);
+    }
+    const holes = el("prove-holes");
+    holes.replaceChildren();
+    holes.append(node("h3", "Holes"));
+    for (const id of (view.holes.lines_no_proof || [])) holes.append(node("p", "Line " + id + ": no proof yet"));
+    for (const fact of (view.holes.facts_no_line || [])) holes.append(node("p", "A fact with no line: " + fact));
+    for (const id of (view.holes.hearsay_lines || [])) holes.append(node("p", "Line " + id + ": proof rests on something somebody else said"));
+    for (const noteText of (view.holes.or_notes || [])) holes.append(node("p", noteText));
+    if (view.holes.bad_fact_flag) holes.append(node("p", view.holes.bad_fact_flag));
+  };
+  const loadProveOrder = async () => {
+    try {
+      const info = await workspace("prove_order");
+      const box = el("prove-order");
+      box.replaceChildren();
+      box.append(node("p", info.picklist.name + " — date: " + (info.picklist.date || "not recorded") + ". Its own wording for a kind of order: " + info.picklist.wording_status + ". " + info.picklist.wording_note));
+      box.append(node("p", "This court cannot order: " + info.cannot_order.join(", ") + ". (" + info.cannot_order_source + ")"));
+    } catch (error) { /* no case selected yet */ }
+  };
+  on(el("prove-start-go"), async () => {
+    renderProve(await workspace("prove_start", {order_wanted: el("prove-order-wanted").value, doc_id: el("prove-doc").value, section_label: el("prove-section").value}));
+  });
+  on(el("prove-entry-go"), async () => {
+    renderProve(await workspace("prove_entry", {sheet_id: proveSheetId, line_id: el("prove-line-id").value, position: el("prove-position").value, why: el("prove-why").value, fact: el("prove-fact").value, proof: el("prove-proof").value, proof_kind: el("prove-proof-kind").value, witness: el("prove-witness").value, other_side_best: el("prove-other").value}));
+  });
+  on(el("prove-suggest-go"), async () => {
+    const result = await workspace("prove_suggest", {sheet_id: proveSheetId, line_id: el("prove-line-id").value, suggested_fact: el("prove-suggest").value});
+    const out = el("prove-suggest-out");
+    out.replaceChildren();
+    out.append(node("p", result.status === "REFUSED" ? result.reason : "Suggestion checked: that is one of your own facts. You decide whether it fits this line."));
+  });
+  on(el("prove-bad-go"), async () => {
+    await workspace("prove_bad_fact", {sheet_id: proveSheetId, what: el("prove-bad-what").value, is_true: null, person_says: el("prove-bad-says").value});
+    renderProve(await workspace("prove_sheet", {sheet_id: proveSheetId}));
+  });
+  on(el("prove-nobad-go"), async () => {
+    await workspace("prove_no_bad_facts", {sheet_id: proveSheetId});
+    renderProve(await workspace("prove_sheet", {sheet_id: proveSheetId}));
+  });
+  on(el("prove-print-go"), async () => {
+    const printed = await workspace("prove_print", {sheet_id: proveSheetId});
+    el("prove-print").textContent = printed.text;
+  });
+  loadProveOrder();
   loadHomeLists();
   renderHome2b();
 })();

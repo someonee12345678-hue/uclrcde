@@ -1095,3 +1095,519 @@ def research_findings(db_path, case_id: str) -> dict:
             for b, f, s, on in rows]}
     finally:
         conn.close()
+
+
+# ------------------------------------------------------------------
+# What do I have to prove? (apccs #608, B26 job 3a): the four questions
+# on one screen, one question at a time.
+#
+# 1. What do I want? One order at a time. The stored library entry for
+#    the Provincial Court's Family orders picklist is shown with its
+#    date, and what this court cannot order is shown from the stored
+#    route text. The picklist's own wording for a kind of order is NOT
+#    in the stored data: the stored entry itself records that the full
+#    wording list is not published on the page read, so this screen
+#    says so and shows no wording. Nothing is invented.
+# 2. What is the law? The section is opened from a document locked for
+#    this case (its sealed hash is checked); it is never typed in.
+# 3. What do I have to prove? The section is split BY CODE at its own
+#    numbers and letters; each part is one line; every "must", "may",
+#    "and", "or", "unless" and "if" in a line is marked. The person
+#    marks each line agreed / disputed / doesn't apply, and why.
+# 4. How will I prove it? Per line: my fact, my proof, who can say it
+#    first-hand, and the other side's best answer.
+#
+# Then the holes are shown: a line with no proof, a fact with no line,
+# and proof that rests on something somebody else said. A suggestion
+# of which of the person's own facts fits a line is checked BY CODE
+# that the fact exists word for word in the facts the person entered;
+# a fact the person never entered is refused. The person decides.
+# This screen never says a line is won, strong or weak: it says only
+# "no proof yet", "one source" or "disputed". A bad fact has its own
+# place; recording none and not saying there are none is flagged.
+# Each split is NOT CHECKED until a lawyer signs it for that section.
+
+import hashlib as _prove_hashlib
+import json as _prove_json
+
+_PROVE_TABLE = """
+CREATE TABLE IF NOT EXISTS prove_sheets (
+    sheet_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id TEXT NOT NULL,
+    order_wanted TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    section_label TEXT NOT NULL,
+    section_text TEXT NOT NULL,
+    lines_json TEXT NOT NULL,
+    entries_json TEXT NOT NULL,
+    facts_json TEXT NOT NULL,
+    bad_facts_json TEXT NOT NULL,
+    no_bad_facts INTEGER NOT NULL DEFAULT 0,
+    check_status TEXT NOT NULL DEFAULT 'NOT CHECKED',
+    signed_by TEXT,
+    created_on TEXT NOT NULL
+)
+"""
+
+_PROVE_MARKERS = ("must", "may", "and", "or", "unless", "if")
+_PROVE_POSITIONS = ("agreed", "disputed", "doesnt_apply", "")
+_PROVE_PROOF_KINDS = ("", "first-hand", "document", "somebody else said")
+_PROVE_CANNOT_ORDER = (
+    "divorce orders", "adoption orders", "property-division orders")
+_PROVE_CANNOT_SOURCE = (
+    "The Provincial Court hears family cases about children and support. "
+    "It cannot make divorce, adoption or property-division orders.")
+
+
+def prove_order_info() -> dict:
+    """Question 1: what do I want? The stored picklist entry, its date,
+    what this court cannot order, and the honest gap: the picklist's
+    own wording for a kind of order is not in the stored data."""
+    entry = _library_entry("pc-orders") or {}
+    seed_entry = None
+    for item in load_library_seed():
+        if item.get("id") == "pc-orders":
+            seed_entry = item
+            break
+    full = seed_entry or {}
+    return {
+        "status": "OK",
+        "picklist": {
+            "id": "pc-orders", "name": full.get("name"),
+            "date": full.get("reviewed") or None,
+            "checked": full.get("checked"),
+            "url": full.get("url"), "owner": full.get("owner"),
+            "note": full.get("note"),
+            "wording": None,
+            "wording_status": "NOT CHECKED",
+            "wording_note": (
+                "The court's own wording for each kind of order is not in "
+                "the stored data. The stored entry records: "
+                + (full.get("not_covers") or "")),
+        },
+        "cannot_order": list(_PROVE_CANNOT_ORDER),
+        "cannot_order_source": _PROVE_CANNOT_SOURCE,
+        "one_order_at_a_time": True,
+        "notice": core.LEGAL_INFORMATION_NOTICE,
+    }
+
+
+def _prove_markers(text: str) -> list:
+    found = []
+    for word in re.findall(r"[A-Za-z]+", text):
+        low = word.lower()
+        if low in _PROVE_MARKERS and low not in found:
+            found.append(low)
+    return found
+
+
+def split_section_by_code(text: str) -> list:
+    """Split a section into its parts BY CODE, at its own numbers and
+    letters. A new line starts at a line opening with a bracketed
+    number or letter, or with the word 'unless'. Text before the first
+    marker is its own line, labelled 'start'. The joining word at the
+    end of a part ('and' or 'or') is kept as that part's join word,
+    and a group joined by 'or' is marked: the person needs one of
+    them."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("section text must be non-empty text")
+    raw_lines = [line.rstrip() for line in text.splitlines()]
+    segments = []  # (label, [lines])
+    current = None
+    for raw in raw_lines:
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        match = re.match(r"^\((\d+|[a-z]+)\)\s*(.*)$", stripped)
+        unless = re.match(r"^(unless)\b\s*(.*)$", stripped, re.IGNORECASE)
+        if match:
+            current = (f"({match.group(1)})", [stripped])
+            segments.append(current)
+        elif unless:
+            current = ("unless", [stripped])
+            segments.append(current)
+        elif current is None:
+            current = ("start", [stripped])
+            segments.append(current)
+        else:
+            current[1].append(stripped)
+    # Words before the first numbered or lettered part (a heading, or
+    # "the court must consider the following:") are the section's
+    # opening, not a part: they stay in the section text shown above
+    # the split, but they are not a line. With no markers at all, the
+    # whole text is one line.
+    if len(segments) > 1 and segments[0][0] == "start":
+        segments = segments[1:]
+    lines = []
+    for index, (label, parts) in enumerate(segments):
+        joined = " ".join(parts).strip()
+        join = None
+        tail = re.search(r"\b(and|or)\s*[,;]?\s*$", joined, re.IGNORECASE)
+        if tail and index < len(segments) - 1:
+            join = tail.group(1).lower()
+        lines.append({
+            "line_id": label, "text": joined,
+            "markers": _prove_markers(joined),
+            "join_to_next": join,
+        })
+    or_groups = []
+    run = []
+    for line in lines:
+        run.append(line["line_id"])
+        if line["join_to_next"] == "or":
+            continue
+        if len(run) > 1:
+            or_groups.append(run)
+        run = []
+    for line in lines:
+        line["needs_one_of"] = None
+        for group in or_groups:
+            if line["line_id"] in group:
+                line["needs_one_of"] = group
+    return lines
+
+
+def _prove_extract_section(raw_text: str, section_label: str) -> str:
+    """Open one section from a locked document's text: from its own
+    heading line to the next section or rule heading. Not typed."""
+    label = str(section_label).strip()
+    if not label:
+        raise ValueError("a section label is required")
+    lines = raw_text.splitlines()
+    start = None
+    head = re.compile(
+        r"^\s*(?:Section|Rule|Sec\.?|R\.)?\s*" + re.escape(label) + r"\b", re.IGNORECASE)
+    for index, line in enumerate(lines):
+        if head.match(line):
+            start = index
+            break
+    if start is None:
+        raise ValueError(
+            f"section {label} was not found in the locked document; "
+            "nothing was opened and nothing was typed in its place")
+    nxt = re.compile(r"^\s*(?:Section|Rule)\s+\d", re.IGNORECASE)
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        if nxt.match(lines[index]):
+            end = index
+            break
+    text = "\n".join(lines[start:end]).strip()
+    if not text:
+        raise ValueError(f"section {label} in the locked document is empty")
+    return text
+
+
+def _prove_conn(db_path):
+    conn = core.open_uclrcde_db(db_path)
+    conn.executescript(_PROVE_TABLE)
+    return conn
+
+
+def _prove_load(db_path, case_id: str, sheet_id) -> dict:
+    conn = _prove_conn(db_path)
+    try:
+        row = conn.execute(
+            "SELECT sheet_id, case_id, order_wanted, doc_id, section_label,"
+            " section_text, lines_json, entries_json, facts_json,"
+            " bad_facts_json, no_bad_facts, check_status, signed_by"
+            " FROM prove_sheets WHERE sheet_id = ?", (sheet_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None or row[1] != case_id:
+        raise ValueError(f"unknown prove sheet: {sheet_id}")
+    return {
+        "sheet_id": row[0], "case_id": row[1], "order_wanted": row[2],
+        "doc_id": row[3], "section_label": row[4], "section_text": row[5],
+        "lines": _prove_json.loads(row[6]), "entries": _prove_json.loads(row[7]),
+        "facts": _prove_json.loads(row[8]), "bad_facts": _prove_json.loads(row[9]),
+        "no_bad_facts": bool(row[10]), "check_status": row[11],
+        "signed_by": row[12]}
+
+
+def _prove_save(db_path, sheet: dict) -> None:
+    conn = _prove_conn(db_path)
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE prove_sheets SET entries_json = ?, facts_json = ?,"
+                " bad_facts_json = ?, no_bad_facts = ?, check_status = ?,"
+                " signed_by = ? WHERE sheet_id = ?",
+                (_prove_json.dumps(sheet["entries"]), _prove_json.dumps(sheet["facts"]),
+                 _prove_json.dumps(sheet["bad_facts"]), 1 if sheet["no_bad_facts"] else 0,
+                 sheet["check_status"], sheet["signed_by"], sheet["sheet_id"]))
+    finally:
+        conn.close()
+
+
+def start_prove_sheet(db_path, case_id: str, order_wanted: str, doc_id: str,
+                      section_label: str, *, today: str | None = None) -> dict:
+    """Questions 1-3: one order, the locked section opened from the
+    library document, and the split made by code. The split starts
+    NOT CHECKED."""
+    _matter_row(db_path, case_id)
+    if not isinstance(order_wanted, str) or not order_wanted.strip():
+        raise ValueError("say the one order you want; one order at a time")
+    if isinstance(doc_id, list) or not isinstance(doc_id, str) or not doc_id.strip():
+        raise ValueError("doc_id must name one locked document")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        row = conn.execute(
+            "SELECT raw_text, sha256 FROM source_documents WHERE doc_id = ? AND case_id = ?",
+            (doc_id, case_id)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise ValueError(f"{doc_id} is not locked for this case; the law is opened from the library, not typed")
+    raw_text, stored_hash = row
+    if _prove_hashlib.sha256(raw_text.encode("utf-8")).hexdigest() != stored_hash:
+        raise ValueError("the locked document no longer matches its sealed hash; nothing was opened")
+    section_text = _prove_extract_section(raw_text, section_label)
+    lines = split_section_by_code(section_text)
+    if not lines:
+        raise ValueError("the locked section has no parts to split")
+    conn = _prove_conn(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO prove_sheets (case_id, order_wanted, doc_id,"
+                " section_label, section_text, lines_json, entries_json,"
+                " facts_json, bad_facts_json, created_on)"
+                " VALUES (?, ?, ?, ?, ?, ?, '{}', '[]', '[]', ?)",
+                (case_id, order_wanted.strip(), doc_id, str(section_label).strip(),
+                 section_text, _prove_json.dumps(lines), _today(today)))
+        sheet_id = cursor.lastrowid
+    finally:
+        conn.close()
+    return prove_sheet_view(db_path, case_id, sheet_id)
+
+
+def _prove_line_status(sheet: dict, line: dict) -> str:
+    """The only three things this screen says about a line."""
+    entry = sheet["entries"].get(line["line_id"]) or {}
+    if entry.get("position") == "disputed":
+        return "disputed"
+    if entry.get("position") == "doesnt_apply":
+        return "doesnt_apply"
+    if not (entry.get("proof") or "").strip():
+        return "no proof yet"
+    return "one source"
+
+
+def prove_holes(sheet: dict) -> dict:
+    """The holes: a line with no proof, a fact with no line, proof that
+    rests on something somebody else said, and a bad fact that may
+    have been left out."""
+    used_facts = {(e.get("fact") or "") for e in sheet["entries"].values()}
+    lines_no_proof = []
+    hearsay = []
+    for line in sheet["lines"]:
+        entry = sheet["entries"].get(line["line_id"]) or {}
+        if entry.get("position") == "doesnt_apply":
+            continue
+        if not (entry.get("proof") or "").strip():
+            lines_no_proof.append(line["line_id"])
+        if entry.get("proof_kind") == "somebody else said":
+            hearsay.append(line["line_id"])
+    facts_no_line = [fact for fact in sheet["facts"] if fact not in used_facts]
+    bad_flag = None
+    if not sheet["bad_facts"] and not sheet["no_bad_facts"]:
+        bad_flag = ("No bad fact is recorded, and it is not recorded that "
+                    "there are none. A bad fact left out is flagged here.")
+    or_notes = []
+    seen_groups = set()
+    for line in sheet["lines"]:
+        group = line.get("needs_one_of")
+        if group and tuple(group) not in seen_groups:
+            seen_groups.add(tuple(group))
+            or_notes.append(
+                "Parts " + ", ".join(group) + " are joined by 'or': "
+                "you need one of them.")
+    return {"lines_no_proof": lines_no_proof, "facts_no_line": facts_no_line,
+            "hearsay_lines": hearsay, "bad_fact_flag": bad_flag,
+            "or_notes": or_notes}
+
+
+def prove_sheet_view(db_path, case_id: str, sheet_id) -> dict:
+    sheet = _prove_load(db_path, case_id, sheet_id)
+    shown_lines = []
+    for line in sheet["lines"]:
+        entry = sheet["entries"].get(line["line_id"]) or {}
+        shown_lines.append({**line, "entry": entry,
+                            "status": _prove_line_status(sheet, line)})
+    return {
+        "status": "OK", "sheet_id": sheet["sheet_id"], "case_id": case_id,
+        "order_wanted": sheet["order_wanted"],
+        "order_info": prove_order_info(),
+        "doc_id": sheet["doc_id"], "section_label": sheet["section_label"],
+        "section_text": sheet["section_text"],
+        "lines": shown_lines, "facts": sheet["facts"],
+        "bad_facts": sheet["bad_facts"], "no_bad_facts": sheet["no_bad_facts"],
+        "holes": prove_holes(sheet),
+        "check_status": sheet["check_status"], "signed_by": sheet["signed_by"],
+        "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def record_prove_fact(db_path, case_id: str, sheet_id, fact: str) -> dict:
+    """Add one of the person's own facts to the sheet's fact list.
+    Suggestions are checked against this list, word for word."""
+    sheet = _prove_load(db_path, case_id, sheet_id)
+    if not isinstance(fact, str) or not fact.strip():
+        raise ValueError("a fact must be non-empty text")
+    fact = fact.strip()
+    if fact not in sheet["facts"]:
+        sheet["facts"].append(fact)
+        _prove_save(db_path, sheet)
+    return {"status": "RECORDED", "fact": fact, "facts": sheet["facts"]}
+
+
+def record_prove_entry(db_path, case_id: str, sheet_id, line_id: str,
+                       position: str = "", why: str = "", fact: str = "",
+                       proof: str = "", witness: str = "",
+                       other_side_best: str = "", proof_kind: str = "") -> dict:
+    """Question 4 for one line: position and why, my fact, my proof,
+    who can say it first-hand, and the other side's best answer."""
+    sheet = _prove_load(db_path, case_id, sheet_id)
+    ids = [line["line_id"] for line in sheet["lines"]]
+    if line_id not in ids:
+        raise ValueError(f"unknown line: {line_id}")
+    if position not in _PROVE_POSITIONS:
+        raise ValueError("position must be agreed, disputed, doesnt_apply or empty")
+    if proof_kind not in _PROVE_PROOF_KINDS:
+        raise ValueError("proof_kind must be first-hand, document, somebody else said or empty")
+    for label, value in (("why", why), ("fact", fact), ("proof", proof),
+                         ("witness", witness), ("other_side_best", other_side_best)):
+        if not isinstance(value, str):
+            raise ValueError(f"{label} must be text")
+    entry = {"position": position, "why": why.strip(), "fact": fact.strip(),
+             "proof": proof.strip(), "witness": witness.strip(),
+             "other_side_best": other_side_best.strip(), "proof_kind": proof_kind}
+    sheet["entries"][line_id] = entry
+    if entry["fact"] and entry["fact"] not in sheet["facts"]:
+        sheet["facts"].append(entry["fact"])
+    _prove_save(db_path, sheet)
+    return prove_sheet_view(db_path, case_id, sheet_id)
+
+
+def suggest_fact_for_line(db_path, case_id: str, sheet_id, line_id: str,
+                          suggested_fact: str) -> dict:
+    """A suggestion of which of the person's own facts fits a line.
+    Code checks the fact exists word for word in the facts the person
+    entered; if it does not, the suggestion is refused. A suggestion
+    is never applied: the person decides."""
+    sheet = _prove_load(db_path, case_id, sheet_id)
+    ids = [line["line_id"] for line in sheet["lines"]]
+    if line_id not in ids:
+        raise ValueError(f"unknown line: {line_id}")
+    if not isinstance(suggested_fact, str) or suggested_fact not in sheet["facts"]:
+        return {"status": "REFUSED",
+                "reason": ("That fact is not in the facts you entered, word for "
+                           "word. A suggestion can only use your own facts, "
+                           "exactly as you entered them. Nothing was recorded."),
+                "line_id": line_id, "suggested_fact": suggested_fact}
+    return {"status": "SUGGESTED", "line_id": line_id, "fact": suggested_fact,
+            "note": "This is only a suggestion. You decide whether it fits this line."}
+
+
+def record_bad_fact(db_path, case_id: str, sheet_id, what: str,
+                    is_true, person_says: str) -> dict:
+    """A bad fact has its own place: what it is, whether it is true,
+    and what the person says about it."""
+    sheet = _prove_load(db_path, case_id, sheet_id)
+    if not isinstance(what, str) or not what.strip():
+        raise ValueError("say what the bad fact is")
+    if is_true not in (True, False, None):
+        raise ValueError("is_true must be true, false or not set")
+    if not isinstance(person_says, str):
+        raise ValueError("person_says must be text")
+    sheet["bad_facts"].append({"what": what.strip(), "is_true": is_true,
+                               "person_says": person_says.strip()})
+    _prove_save(db_path, sheet)
+    return {"status": "RECORDED", "bad_facts": sheet["bad_facts"]}
+
+
+def declare_no_bad_facts(db_path, case_id: str, sheet_id) -> dict:
+    """The person says there are no bad facts. Until this or a bad
+    fact is recorded, the sheet flags that one may be left out."""
+    sheet = _prove_load(db_path, case_id, sheet_id)
+    sheet["no_bad_facts"] = True
+    _prove_save(db_path, sheet)
+    return {"status": "RECORDED", "no_bad_facts": True}
+
+
+def sign_prove_split(db_path, case_id: str, sheet_id, lawyer_name: str) -> dict:
+    """A lawyer signs the split for this sheet's section. Until then
+    the split is NOT CHECKED. An empty name signs nothing."""
+    sheet = _prove_load(db_path, case_id, sheet_id)
+    if not isinstance(lawyer_name, str) or not lawyer_name.strip():
+        raise ValueError("a lawyer's name is required to sign a split; nothing was signed")
+    sheet["check_status"] = "CHECKED"
+    sheet["signed_by"] = lawyer_name.strip()
+    _prove_save(db_path, sheet)
+    return prove_sheet_view(db_path, case_id, sheet_id)
+
+
+def render_prove_sheet(db_path, case_id: str, sheet_id) -> dict:
+    """The printable sheet: the order, the locked section, every line
+    with its marks and its proof state, the bad facts, and the holes.
+    The print says the holes too."""
+    view = prove_sheet_view(db_path, case_id, sheet_id)
+    out = [f"What do I have to prove? — {view['order_wanted']}",
+           f"Section {view['section_label']} from {view['doc_id']} (locked)",
+           f"Split check: {view['check_status']}"
+           + (f" — signed by {view['signed_by']}" if view["signed_by"] else
+              " — not signed by a lawyer for this section"),
+           "", "The law, in its own words:", view["section_text"], ""]
+    for line in view["lines"]:
+        entry = line["entry"]
+        out.append(f"Line {line['line_id']}: {line['text']}")
+        if line["markers"]:
+            out.append("  Marked words: " + ", ".join(line["markers"]))
+        if line["join_to_next"]:
+            out.append(f"  Joined to the next part by: {line['join_to_next']}")
+        if line.get("needs_one_of"):
+            out.append("  Parts joined by 'or': you need one of "
+                       + ", ".join(line["needs_one_of"]) + ".")
+        out.append(f"  Proof state: {line['status']}")
+        if entry.get("position"):
+            out.append(f"  You said: {entry['position']} — {entry.get('why', '')}")
+        if entry.get("fact"):
+            out.append(f"  My fact: {entry['fact']}")
+        if entry.get("proof"):
+            out.append(f"  My proof: {entry['proof']}")
+        if entry.get("witness"):
+            out.append(f"  Who can say it first-hand: {entry['witness']}")
+        if entry.get("other_side_best"):
+            out.append(f"  The other side's best answer: {entry['other_side_best']}")
+    out.append("")
+    out.append("Bad facts:")
+    if view["bad_facts"]:
+        for bad in view["bad_facts"]:
+            truth = {True: "true", False: "not true", None: "not set"}[bad["is_true"]]
+            out.append(f"- {bad['what']} (said to be: {truth}) — you say: {bad['person_says']}")
+    elif view["no_bad_facts"]:
+        out.append("- None recorded; you said there are none.")
+    else:
+        out.append("- None recorded.")
+    out.append("")
+    out.append("Holes:")
+    holes = view["holes"]
+    if holes["lines_no_proof"]:
+        for line_id in holes["lines_no_proof"]:
+            out.append(f"- Line {line_id}: no proof yet")
+    if holes["facts_no_line"]:
+        for fact in holes["facts_no_line"]:
+            out.append(f"- A fact with no line: {fact}")
+    if holes["hearsay_lines"]:
+        for line_id in holes["hearsay_lines"]:
+            out.append(f"- Line {line_id}: proof rests on something somebody else said")
+    for note in holes["or_notes"]:
+        out.append(f"- {note}")
+    if holes["bad_fact_flag"]:
+        out.append(f"- {holes['bad_fact_flag']}")
+    if not (holes["lines_no_proof"] or holes["facts_no_line"] or holes["hearsay_lines"]
+            or holes["bad_fact_flag"] or holes["or_notes"]):
+        out.append("- No holes recorded.")
+    out += ["", core.LEGAL_INFORMATION_NOTICE]
+    return {"status": "OK", "sheet_id": view["sheet_id"], "text": "\n".join(out) + "\n",
+            "holes": holes, "check_status": view["check_status"],
+            "notice": core.LEGAL_INFORMATION_NOTICE}
