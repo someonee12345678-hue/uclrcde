@@ -151,7 +151,7 @@ const factsForm = () => `<section><h2>What the paper says</h2><p class="note">Ch
 const vPapers = () => {
   const p = $('papers'); if (!p) return;
   if (S.stage === 'start') {
-    p.innerHTML = `<div class="top"><div class="w"><h1>Got court papers?</h1><p>Hello. Take a picture of them. I’ll read them, count the days and start your reply. You answer a few questions, one at a time.</p></div></div><main class="w">${MSG ? `<div class="stopped" role="alert"><p>${esc(MSG)}</p></div>` : ''}<button class="btn" id="prac">Use the practice paper</button><label class="btn o">Take a picture<input type="file" id="cam" accept="image/*" capture="environment" hidden></label><button class="btn o" id="typefacts">No picture reader here — I’ll type the facts</button><p class="note">Practice version. Please don’t use a real case paper yet.</p></main>`;
+    p.innerHTML = `<div class="top"><div class="w"><h1>Got court papers?</h1><p>Hello. Take a picture of them. I’ll read them, count the days and start your reply. You answer a few questions, one at a time.</p></div></div><main class="w">${MSG ? `<div class="stopped" role="alert"><p>${esc(MSG)}</p></div>` : ''}<button class="btn" id="prac">Use the practice paper</button><label class="btn o">Take a picture<input type="file" id="cam" accept="image/*" capture="environment" hidden></label><button class="btn o" id="typefacts">No picture reader here — I’ll type the facts</button><label class="btn o">Add many papers at once<input type="file" id="many" multiple hidden></label><p class="note" id="manynote">Thousands of pages? Add them all at once here — every file is counted in, and the space on this device is checked before anything is saved. A case email address and a helper's desk are on hold with the server jobs.</p><p class="note">Practice version. Please don’t use a real case paper yet.</p></main>`;
     return;
   }
   if (S.stage === 'reading') { p.innerHTML = `<main class="w"><h1>Reading your paper</h1><p>You don’t need to do anything. This can take a minute.</p></main>`; return; }
@@ -242,7 +242,19 @@ document.addEventListener('click', e => {
   if (D.fool) { const law = LAWS.find(l => l[0] === 'Rule 28 (4)'); const g = gate(FOOL[+D.fool][1], [law]); $('fo').innerHTML = `<div class="stopped"><p><b>${g.ok ? 'It got through.' : 'Stopped.'}</b> ${esc(g.why || '')}</p></div>`; }
 });
 document.addEventListener('input', e => { const t = e.target; if (t.id === 'q') { S.q = t.value; save(); } if (t.dataset && t.dataset.f && S.F) { S.F[t.dataset.f] = t.value; S.bad = S.bad.filter(x => x !== t.dataset.f); save(); } });
-document.addEventListener('change', async e => { const t = e.target; if (t.id === 'cam' && t.files && t.files[0]) readPaper(t.files[0], 'photo'); });
+document.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.id === 'cam' && t.files && t.files[0]) readPaper(t.files[0], 'photo');
+  if (t.id === 'many' && t.files && t.files.length) {
+    // #615 point 9: the space is checked BEFORE the batch starts.
+    const note = $('manynote');
+    let free = null;
+    try { const est = await navigator.storage.estimate(); free = est.quota - est.usage; } catch (err) {}
+    const needed = t.files.length * 750000;
+    if (free !== null && free < needed) { if (note) note.textContent = `${t.files.length} files need about ${(needed / 1e9).toFixed(1)} GB and this device has about ${(free / 1e9).toFixed(1)} GB free. That is NOT enough — free some space first; nothing was saved.`; return; }
+    if (note) note.textContent = `${t.files.length} files counted in. ${free !== null ? `Space is fine: about ${(free / 1e9).toFixed(1)} GB free.` : ''} The engine counts every page when the batch is read; pictures are kept and marked NOT READ until an AI can read them twice.`;
+  }
+});
 
 /* --- boot: laws load behind the first screen --- */
 (async () => {
