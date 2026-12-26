@@ -1,6 +1,7 @@
 {
  "built": "2026-12-26",
- "engine_fingerprint": "b1bb751ba40d9f9bda3d97877faee7dd6a841c84678a9bbe25b9b3c1521541fa",
+ "engine_fingerprint": "ced63c4f9d1c7908ac145cf19ac6490e074e83ff2a4117954ba4d298e6a2647b",
  "engine_files": 129,
- "python_files": 187
+ "python_files": 187,
+ "python": "3.12"
 }

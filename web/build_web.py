@@ -163,7 +163,8 @@ def build() -> dict:
     version = {"built": datetime.date.today().isoformat(),
                "engine_fingerprint": engine_fp,
                "engine_files": len(engine),
-               "python_files": len(library)}
+               "python_files": len(library),
+               "python": f"{sys.version_info.major}.{sys.version_info.minor}"}
     (WEB / "version.json").write_text(json.dumps(version, indent=1),
                                       encoding="utf-8")
     (WEB / "pyodide-fingerprints.json").write_text(
