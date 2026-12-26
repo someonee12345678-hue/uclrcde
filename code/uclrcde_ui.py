@@ -2646,3 +2646,29 @@ def _workspace(config: dict, data: dict) -> dict:
             db, data["case_id"], paper_id, data["they_say"], data["they_source"],
             data["paper_says"], data["paper_source"])
     return home.build_short_response(db, data["case_id"], paper_id)
+
+
+# ---------------------------------------------------------------- B26 job 4a: does this count? (apccs #609)
+# Existing bytes above are unchanged. New ops: proof_info (the five
+# questions and the stored sources the flags come from), proof_record
+# (one piece of proof, the person's five answers kept beside it, and
+# its flags) and proof_view (every kept piece, with answers and
+# flags). Every other op goes to the previous layer unchanged.
+
+_B26J4A_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B26 job 4a layer: proof-check ops; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op not in ("proof_info", "proof_record", "proof_view"):
+        return _B26J4A_PREV_WORKSPACE(config, data)
+    import uclrcde_home as home
+
+    db = config["db_path"]
+    if op == "proof_info":
+        return home.proof_check_info()
+    if op == "proof_view":
+        return home.proof_items_view(db, data["case_id"])
+    return home.record_proof_item(db, data["case_id"], data["title"],
+                                  data["kind"], data.get("answers") or {})

@@ -122,6 +122,22 @@
 <button id="answer-build-go">Build the short response</button>
 <pre id="answer-print"></pre>
 </div>
+<div id="proofbox">
+<h2>Does this count?</h2>
+<p>Five plain questions for each piece of proof. Your answers are kept beside the paper. What you get back is a flag and the page it came from — never a ruling. Only a judge can say whether a piece of proof counts.</p>
+<div id="proof-sources"></div>
+<label for="proof-title">What is it? (for example: a letter from my mother)</label><input id="proof-title" maxlength="200" autocomplete="off">
+<label for="proof-kind">What kind of proof is it?</label><select id="proof-kind"><option value="text messages">text messages</option><option value="photo">photo</option><option value="recording">recording</option><option value="letter">letter</option><option value="document">document</option><option value="note">note</option><option value="social media post">social media post</option><option value="other">other</option></select>
+<label for="proof-made-by">1. Who made it?</label><input id="proof-made-by" maxlength="200" autocomplete="off">
+<label for="proof-made-on">And when?</label><input id="proof-made-on" maxlength="120" autocomplete="off">
+<label for="proof-saw">2. Who saw it happen?</label><input id="proof-saw" maxlength="200" autocomplete="off">
+<label for="proof-come">Can they come to court?</label><select id="proof-come"><option value="">not answered</option><option value="yes">yes</option><option value="no">no</option></select>
+<label for="proof-line">3. Which line from "What do I have to prove?" is it for? (for example (a); uses the prove sheet above)</label><input id="proof-line" maxlength="20" autocomplete="off">
+<label for="proof-whole">4. Is it the whole thing? A conversation goes in complete, not in pieces.</label><select id="proof-whole"><option value="">not answered</option><option value="yes">yes, the whole thing</option><option value="no">no, only part of it</option></select>
+<label for="proof-factop">5. Is it a fact or an opinion?</label><select id="proof-factop"><option value="">not answered</option><option value="fact">a fact</option><option value="opinion">an opinion</option></select>
+<button id="proof-record-go">Keep the answers and show the flags</button>
+<div id="proof-items"></div>
+</div>
 <form id="newcase">
 <h2>Start a practice case</h2>
 <p>Practice mode: use made-up details only. The matter ID is made for you; you never type one.</p>

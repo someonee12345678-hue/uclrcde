@@ -1210,6 +1210,43 @@
     out.push("", built.draft.text);
     el("answer-print").textContent = out.join("\n");
   });
+  // B26 job 4a (apccs #609): does this count?
+  const renderProof = view => {
+    const box = el("proof-items");
+    box.replaceChildren();
+    for (const item of view.items || []) {
+      const card = node("article");
+      card.append(node("h3", item.title + " (" + item.kind + ")"));
+      const a = item.answers || {};
+      card.append(node("p", "Made by " + (a.made_by || "?") + (a.made_on ? ", " + a.made_on : "") + ". Saw it happen: " + (a.saw_it || "?") + ". Can come to court: " + (a.can_come || "not answered") + ".")));
+      if (a.line_id) card.append(node("p", "For line " + a.line_id + " of the prove sheet."));
+      card.append(node("p", "Whole thing: " + (a.whole || "not answered") + ". Fact or opinion: " + (a.fact_or_opinion || "not answered") + "."));
+      for (const flag of item.flags || []) {
+        card.append(node("p", "FLAG: " + flag.text));
+        card.append(node("p", flag.more));
+        if (flag.source && flag.source.url) card.append(node("p", "Source: " + flag.source.name + " (" + flag.source.owner + ") — " + flag.source.url + " [" + flag.source.status + "]"));
+      }
+      if (!(item.flags || []).length) card.append(node("p", "No flags from these answers. That is not a ruling either: only a judge can say whether it counts."));
+      box.append(card);
+    }
+  };
+  const loadProofInfo = async () => {
+    const info = await workspace("proof_info");
+    const box = el("proof-sources");
+    box.replaceChildren();
+    box.append(node("p", info.ruling_line));
+    for (const key of ["hearsay", "digital", "rule_171", "fam_13"]) {
+      const s = (info.sources || {})[key] || {};
+      if (s.name) box.append(node("p", s.name + " — " + s.owner + ". Checked " + (s.checked || "?") + ". " + s.status + ". " + (s.note || "")));
+    }
+  };
+  on(el("proof-record-go"), async () => {
+    const answers = {made_by: el("proof-made-by").value, made_on: el("proof-made-on").value, saw_it: el("proof-saw").value, can_come: el("proof-come").value, whole: el("proof-whole").value, fact_or_opinion: el("proof-factop").value, line_id: el("proof-line").value};
+    if (answers.line_id) answers.sheet_id = proveSheetId;
+    await workspace("proof_record", {title: el("proof-title").value, kind: el("proof-kind").value, answers});
+    renderProof(await workspace("proof_view"));
+  });
+  loadProofInfo();
   loadProveOrder();
   loadHomeLists();
   renderHome2b();

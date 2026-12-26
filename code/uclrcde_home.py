@@ -1882,3 +1882,290 @@ def build_short_response(db_path, case_id: str, paper_id) -> dict:
             "disputed": disputed, "agreed_points": agreed,
             "not_relevant": not_relevant, "conflicts": paper["conflicts"],
             "draft": draft, "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+# ---------------------------------------------------------------- B26 job 4a: does this count? (apccs #609)
+#
+# Five plain questions for each piece of proof. The person answers;
+# the answers are kept beside the paper. What the person sees is a
+# flag and the source it came from, never a ruling: only a judge can
+# say whether a piece of proof counts.
+#
+# The flags come from stored sources, read firsthand on the dates
+# they carry, and every one of them is NOT CHECKED until a lawyer's
+# signature is recorded (batch rule 6):
+#
+#   - the court's own hearsay page (stored library entry pc-hearsay):
+#     a letter from someone who is not there usually does not count;
+#   - the BC Society of Transition Houses page on authenticating
+#     digital evidence in BC family and civil courts: a text, email,
+#     photo or social media post has to be shown to be what it claims
+#     to be, by someone who can speak to it, and a conversation is
+#     kept whole;
+#   - Rule 171 (5) of the Provincial Court Family Rules (BC Laws):
+#     an affidavit states only what the person could say in evidence
+#     at a trial;
+#   - Practice Direction FAM 13, direction 2 (the court's own PDF):
+#     a document must not be provided on a USB stick or other
+#     electronic storage device, including a video or audio file,
+#     unless the court orders otherwise.
+
+_PROOF_KINDS = ("text messages", "photo", "recording", "letter",
+                "document", "note", "social media post", "other")
+_PROOF_DIGITAL_KINDS = ("text messages", "photo", "recording",
+                        "social media post")
+_PROOF_YES_NO = ("yes", "no", "")
+
+_PROOFCHECK_DIGITAL = {
+    "id": "bcsth-digital-evidence",
+    "name": ("Authentication of Digital Evidence for Protection Order "
+             "Matters in BC Family Court or BC Civil Courts"),
+    "owner": "BC Society of Transition Houses",
+    "kind": "GUIDE",
+    "url": ("https://bcsth.ca/digitalevidencetoolkit/authentication-of-"
+            "digital-evidence-for-protection-order-matters-in-bc-"
+            "family-court-or-bc-civil-courts/"),
+    "checked": "2026-12-25",
+    "status": "NOT CHECKED",
+    "note": ("How to show that a text message, email, photo or social "
+             "media post is what you say it is, for family or civil "
+             "matters at the Provincial Court or Supreme Court of BC: "
+             "the person who took the screenshot or photo says so, and "
+             "a conversation is kept whole, not picked apart."),
+    "not_covers": ("Written for protection order matters, and it is a "
+                   "guide, not the court's own page."),
+}
+
+_PROOFCHECK_RULE_171 = {
+    "id": "pcfr-171",
+    "name": "Provincial Court Family Rules, Rule 171 (form of affidavits)",
+    "owner": "BC Laws (King's Printer, Province of British Columbia)",
+    "kind": "LAW",
+    "url": "https://www.bclaws.gov.bc.ca/civix/document/id/complete/statreg/120_2020",
+    "checked": "2026-12-25",
+    "status": "NOT CHECKED",
+    "note": ("Rule 171 (5): an affidavit must state only what the person "
+             "swearing or affirming it would be permitted to state in "
+             "evidence at a trial. Rule 171 (6): it may contain "
+             "statements of information and belief if the source is "
+             "given."),
+    "not_covers": "The whole of the rules; this record is Rule 171 only.",
+}
+
+_PROOFCHECK_FAM13 = {
+    "id": "fam-13",
+    "name": ("Practice Direction FAM 13 — Family Affidavits and "
+             "Documents"),
+    "owner": "Provincial Court of British Columbia",
+    "kind": "COURT",
+    "url": "https://provincialcourt.bc.ca/system/files/FAM-13.pdf",
+    "checked": "2026-12-25",
+    "effective": "2026-05-06",
+    "status": "NOT CHECKED",
+    "note": ("Direction 2: unless the court orders otherwise, a "
+             "document must not be provided on a USB stick or other "
+             "electronic data storage device including a video or "
+             "audio file."),
+    "not_covers": "Directions 1, 3 and 4 are used by the package (job 4b).",
+}
+
+_PROOF_TABLE = """
+CREATE TABLE IF NOT EXISTS proof_items (
+    item_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    answers_json TEXT NOT NULL,
+    flags_json TEXT NOT NULL,
+    created_on TEXT NOT NULL
+)
+"""
+
+
+def _proof_full_entry(entry_id: str) -> dict:
+    for item in load_library_seed():
+        if item.get("id") == entry_id:
+            return {"id": entry_id, "name": item.get("name"),
+                    "owner": item.get("owner"), "kind": item.get("kind"),
+                    "url": item.get("url"), "checked": item.get("checked"),
+                    "note": item.get("note"),
+                    "not_covers": item.get("not_covers"),
+                    "status": "NOT CHECKED"}
+    return {}
+
+
+def proof_check_info() -> dict:
+    """The five questions and the stored sources the flags come from.
+    Every source is shown with its owner, its date and its NOT
+    CHECKED state: no lawyer has signed any of this."""
+    return {
+        "status": "OK",
+        "questions": [
+            "Who made it, and when?",
+            "Who saw it happen, and can they come to court?",
+            "Which line from \"What do I have to prove?\" is it for?",
+            "Is it the whole thing? A conversation goes in complete, "
+            "not in pieces.",
+            "Is it a fact or an opinion?",
+        ],
+        "kinds": list(_PROOF_KINDS),
+        "sources": {
+            "hearsay": _proof_full_entry("pc-hearsay"),
+            "digital": dict(_PROOFCHECK_DIGITAL),
+            "rule_171": dict(_PROOFCHECK_RULE_171),
+            "fam_13": dict(_PROOFCHECK_FAM13),
+        },
+        "ruling_line": ("Only a judge can say whether a piece of proof "
+                        "counts. These are flags, not rulings."),
+        "notice": core.LEGAL_INFORMATION_NOTICE,
+    }
+
+
+def _proof_flags(kind: str, answers: dict, sources: dict) -> list:
+    flags = []
+    saw = (answers.get("saw_it") or "").strip().lower()
+    saw_is_me = saw in ("me", "myself", "i", "i did", "i saw it")
+    if answers.get("can_come") == "no" and (kind == "letter"
+                                            or (saw and not saw_is_me)):
+        flags.append({
+            "code": "HEARSAY",
+            "text": ("This is something somebody else said. The judge "
+                     "usually can't rely on it."),
+            "more": ("The court's own page explains why, and what to "
+                     "do instead: the person who said it can come and "
+                     "say it, or swear an affidavit of their own."),
+            "source": sources["hearsay"],
+        })
+    if answers.get("whole") == "no":
+        flags.append({
+            "code": "NOT_WHOLE",
+            "text": ("This is not the whole thing. A conversation goes "
+                     "in complete, not in pieces."),
+            "more": ("A part of a conversation, picked out on its own, "
+                     "can look different from the whole of it. Keep "
+                     "the whole conversation, with the dates and times "
+                     "on it."),
+            "source": sources["digital"],
+        })
+    if answers.get("fact_or_opinion") == "opinion":
+        flags.append({
+            "code": "OPINION",
+            "text": ("This is an opinion, not a fact. A court decides "
+                     "on facts; an opinion is not proof of the fact "
+                     "itself."),
+            "more": ("Rule 171 (5) of the Provincial Court Family "
+                     "Rules: an affidavit must state only what the "
+                     "person would be permitted to state in evidence "
+                     "at a trial."),
+            "source": sources["rule_171"],
+        })
+    if kind in _PROOF_DIGITAL_KINDS:
+        flags.append({
+            "code": "AUTHENTICATION",
+            "text": ("Somebody will have to be able to say this is "
+                     "what it claims to be: who made it, who took "
+                     "it, and when."),
+            "more": ("A screenshot or photo you took yourself is "
+                     "easier to speak to than one an app made. Keep "
+                     "the original, and do not edit it."),
+            "source": sources["digital"],
+        })
+    if kind == "recording":
+        flags.append({
+            "code": "RECORDING_FORMAT",
+            "text": ("A recording cannot be handed in on a USB stick "
+                     "or as an audio or video file, unless the court "
+                     "orders otherwise."),
+            "more": ("Practice Direction FAM 13, direction 2. Ask "
+                     "the registry how the court wants to hear it "
+                     "before the day."),
+            "source": sources["fam_13"],
+        })
+    return flags
+
+
+def _proof_conn(db_path):
+    conn = core.open_uclrcde_db(db_path)
+    conn.executescript(_PROOF_TABLE)
+    return conn
+
+
+def record_proof_item(db_path, case_id: str, title: str, kind: str,
+                      answers: dict, *, today: str | None = None) -> dict:
+    """Keep one piece of proof and the person's five answers beside
+    it, and work out its flags from the stored sources. The answers
+    are stored exactly as answered; the flags are information, never
+    a ruling."""
+    _matter_row(db_path, case_id)
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("say what the piece of proof is")
+    if kind not in _PROOF_KINDS:
+        raise ValueError(f"kind must be one of: {', '.join(_PROOF_KINDS)}")
+    if not isinstance(answers, dict):
+        raise ValueError("answers must be the five answers")
+    clean = {}
+    for key in ("made_by", "made_on", "saw_it"):
+        value = answers.get(key, "")
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be text")
+        clean[key] = value.strip()
+    for key in ("can_come", "whole"):
+        value = answers.get(key, "")
+        if value not in _PROOF_YES_NO:
+            raise ValueError(f"{key} must be yes, no or not answered")
+        clean[key] = value
+    fact_or_opinion = answers.get("fact_or_opinion", "")
+    if fact_or_opinion not in ("fact", "opinion", ""):
+        raise ValueError("fact_or_opinion must be fact, opinion or not answered")
+    clean["fact_or_opinion"] = fact_or_opinion
+    sheet_id = answers.get("sheet_id")
+    line_id = (answers.get("line_id") or "").strip()
+    if line_id and sheet_id is None:
+        raise ValueError("a line needs its prove sheet; open the sheet first")
+    if sheet_id is not None:
+        sheet = _prove_load(db_path, case_id, sheet_id)
+        ids = [line["line_id"] for line in sheet["lines"]]
+        if line_id and line_id not in ids:
+            raise ValueError(f"unknown line on that prove sheet: {line_id}")
+    clean["sheet_id"] = sheet_id
+    clean["line_id"] = line_id
+    info = proof_check_info()
+    flags = _proof_flags(kind, clean, info["sources"])
+    conn = _proof_conn(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO proof_items (case_id, title, kind,"
+                " answers_json, flags_json, created_on)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (case_id, title.strip(), kind, _prove_json.dumps(clean),
+                 _prove_json.dumps(flags), _today(today)))
+        item_id = cursor.lastrowid
+    finally:
+        conn.close()
+    return {"status": "RECORDED", "item_id": item_id, "case_id": case_id,
+            "title": title.strip(), "kind": kind, "answers": clean,
+            "flags": flags, "ruling_line": info["ruling_line"],
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def proof_items_view(db_path, case_id: str) -> dict:
+    """Every piece of proof kept for this case, with its answers and
+    its flags beside it."""
+    _matter_row(db_path, case_id)
+    conn = _proof_conn(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT item_id, title, kind, answers_json, flags_json,"
+            " created_on FROM proof_items WHERE case_id = ?"
+            " ORDER BY item_id", (case_id,)).fetchall()
+    finally:
+        conn.close()
+    items = [{"item_id": row[0], "title": row[1], "kind": row[2],
+              "answers": _prove_json.loads(row[3]),
+              "flags": _prove_json.loads(row[4]), "created_on": row[5]}
+             for row in rows]
+    info = proof_check_info()
+    return {"status": "OK", "case_id": case_id, "items": items,
+            "sources": info["sources"], "ruling_line": info["ruling_line"],
+            "notice": core.LEGAL_INFORMATION_NOTICE}
