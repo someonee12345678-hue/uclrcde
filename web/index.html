@@ -9,6 +9,35 @@
   button, input { font-size: 1em; min-height: 48px; }
   #progress { white-space: pre-wrap; }
   .saved { color: #333; }
+  :root { color-scheme: light dark; }
+  .btn { display: flex; align-items: center; justify-content: center; text-align: center; min-height: 56px; width: 100%; padding: 8px 18px; border-radius: 14px; border: 2px solid #111; background: #0a4fe0; color: #fff; font-weight: 600; font-size: 18px; margin: 10px 0 0; text-decoration: none; cursor: pointer; }
+  .btn.o { background: none; color: inherit; }
+  .ask { background: #ffb400; color: #1c1400; border-radius: 18px; padding: 18px; margin-bottom: 22px; }
+  .ask .btn { background: #1c1400; color: #fff; border-color: #1c1400; }
+  .ask .btn.o { background: none; color: #1c1400; }
+  .ask textarea, .ask input { width: 100%; min-height: 52px; border: 2px solid #1c1400; border-radius: 12px; background: #fff; color: #111; padding: 10px 12px; }
+  .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .done { list-style: none; margin: 0; padding: 0; }
+  .done li { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; padding: 10px 0; border-top: 1px solid #999; }
+  .facts label { display: block; font-weight: 600; margin-top: 10px; }
+  .facts input { display: block; width: 100%; min-height: 48px; padding: 10px 12px; }
+  .facts .bad input { border-color: #c81912; }
+  .red { color: #c81912; font-weight: 600; }
+  .note { color: #555; font-size: 14.5px; }
+  .law { border-left: 6px solid #0a4fe0; padding: 2px 0 2px 14px; margin: 10px 0; }
+  .law q { quotes: none; display: block; overflow-wrap: anywhere; }
+  .say { font-size: 20px; line-height: 1.4; font-weight: 500; margin: 16px 0 6px; }
+  .stopped { border-left: 6px solid #c81912; padding: 2px 0 2px 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .chips button { min-height: 44px; border-radius: 22px; padding: 4px 16px; }
+  #q { width: 100%; min-height: 96px; font-size: 18px; padding: 12px 14px; }
+  nav { position: sticky; bottom: 0; background: Canvas; border-top: 1px solid #999; padding: 10px 0; }
+  nav .w { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; max-width: 620px; margin-inline: auto; }
+  nav button { min-height: 52px; border-radius: 14px; font-weight: 600; }
+  nav button[aria-current="page"] { background: #111; color: #fff; }
+  .w { max-width: 620px; margin-inline: auto; }
+  section { border-top: 3px solid #111; padding: 16px 0 20px; }
+  section.first { border: 0; padding-top: 0; }
 </style>
 </head>
 <body>
@@ -26,6 +55,11 @@
     <li>Open the page from that new icon from now on.</li>
   </ol>
 </div>
+<noscript><p><strong>This page can’t run without JavaScript.</strong> A person can help: call or text Family Law in BC at 1-855-875-8867, Monday to Friday, 11 to 2. In danger now? Call 911.</p></noscript>
+<p class="saved" id="loadprogress" role="status">The law is loading behind this screen…</p>
+<div id="papers"></div>
+<div id="ask" hidden></div>
+<nav aria-label="Main"><div class="w"><button data-v="papers">My papers</button><button data-v="ask">Ask</button></div></nav>
 <button id="start">Start the engine</button>
 <pre id="progress" role="status"></pre>
 <h2>Search your papers</h2>
@@ -47,5 +81,6 @@
 <button id="ics" disabled>Add the next date to my calendar (.ics)</button>
 <script src="casefile.js"></script>
 <script src="app.js"></script>
+<script src="front.js"></script>
 </body>
 </html>
