@@ -1150,6 +1150,66 @@
     const printed = await workspace("prove_print", {sheet_id: proveSheetId});
     el("prove-print").textContent = printed.text;
   });
+  // B26 job 3b (apccs #608): answer their paper, one point at a time.
+  let answerPaperId = null;
+  const renderAnswer = view => {
+    answerPaperId = view.paper_id;
+    const box = el("answer-points");
+    box.replaceChildren();
+    box.append(node("p", view.title + " — the order you want: " + view.order_wanted));
+    for (const para of view.paragraphs || []) {
+      const item = node("article");
+      item.append(node("h3", "Point " + para.n));
+      item.append(node("p", para.text));
+      const entry = para.entry || {};
+      if (entry.other_side_best) item.append(node("p", "The other side's best answer: " + entry.other_side_best));
+      if (entry.position) item.append(node("p", "You say: " + entry.position));
+      if (entry.line_id) item.append(node("p", "Touches line " + entry.line_id + " of the prove sheet."));
+      if (entry.answer) item.append(node("p", "My answer: " + entry.answer));
+      if (entry.proof) item.append(node("p", "My proof: " + entry.proof));
+      if (entry.relevant === false) item.append(node("p", "Not relevant: one line in the response."));
+      box.append(item);
+    }
+    for (const pair of view.conflicts || []) {
+      const item = node("article");
+      item.append(node("h3", "Two statements that do not match"));
+      item.append(node("p", "They say: " + pair.they_say.text + " (" + pair.they_say.source + ")"));
+      item.append(node("p", "This paper says: " + pair.paper_says.text + " (" + pair.paper_says.source + ")"));
+      item.append(node("p", pair.note));
+      box.append(item);
+    }
+  };
+  on(el("answer-start-go"), async () => {
+    const paragraphs = el("answer-paragraphs").value.split("\n").map(s => s.trim()).filter(Boolean);
+    renderAnswer(await workspace("answer_start", {sheet_id: proveSheetId, title: el("answer-title").value, paragraphs}));
+  });
+  on(el("answer-point-go"), async () => {
+    renderAnswer(await workspace("answer_point", {paper_id: answerPaperId, n: Number(el("answer-n").value), other_side_best: el("answer-best").value, position: el("answer-position").value, line_id: el("answer-line").value, answer: el("answer-answer").value, proof: el("answer-proof").value, relevant: true}));
+  });
+  on(el("answer-conflict-go"), async () => {
+    await workspace("answer_conflict", {paper_id: answerPaperId, they_say: el("answer-they-say").value, they_source: el("answer-they-source").value, paper_says: el("answer-paper-says").value, paper_source: el("answer-paper-source").value});
+    renderAnswer(await workspace("answer_view", {paper_id: answerPaperId}));
+  });
+  on(el("answer-law-go"), async () => {
+    const result = await workspace("answer_law_check", {doc_id: el("answer-claim-doc").value, section_label: el("answer-claim-section").value, claim_text: el("answer-claim").value});
+    const out = el("answer-law-out");
+    out.replaceChildren();
+    out.append(node("p", result.status + " — " + result.note));
+    out.append(node("p", result.section_text));
+  });
+  on(el("answer-build-go"), async () => {
+    const built = await workspace("answer_build", {paper_id: answerPaperId});
+    const out = ["The order you want: " + built.order_wanted, "", "Points in dispute:"];
+    for (const point of built.disputed || []) {
+      out.push("Point " + point.n + " (" + point.position + (point.line_id ? ", line " + point.line_id : "") + "): " + point.their_text);
+      out.push("  My answer: " + point.my_answer);
+      out.push("  My proof: " + (point.my_proof || "no proof yet"));
+      out.push("  The other side's best answer: " + point.other_side_best);
+    }
+    for (const item of built.not_relevant || []) out.push("Point " + item.n + ": " + item.line);
+    out.push("", built.draft.text);
+    el("answer-print").textContent = out.join("\n");
+  });
   loadProveOrder();
   loadHomeLists();
   renderHome2b();

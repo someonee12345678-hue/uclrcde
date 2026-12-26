@@ -93,6 +93,35 @@
 <button id="prove-print-go">Show the printable sheet</button>
 <pre id="prove-print"></pre>
 </div>
+<div id="answerbox">
+<h2>Answer their paper, one point at a time</h2>
+<p>Their paragraph goes at the top, one at a time. First write the other side's best answer — the app asks for it first. Then say whether you agree, disagree, don't know, or agree with part of it; which line from "What do I have to prove?" it touches; your answer; and your proof. "They say one thing and a paper says another" is written down as two facts with two sources — never as "they lied". Their claims about the law are checked against the locked text only: found and the same, found and different, or not found.</p>
+<label for="answer-title">Whose paper is this?</label><input id="answer-title" maxlength="200" autocomplete="off">
+<label for="answer-paragraphs">Their paper, one paragraph per line</label><textarea id="answer-paragraphs" rows="6" maxlength="8000"></textarea>
+<button id="answer-start-go">Open their paper (uses the prove sheet above)</button>
+<div id="answer-points"></div>
+<label for="answer-n">Paragraph number</label><input id="answer-n" maxlength="4" autocomplete="off">
+<label for="answer-best">The other side's best answer (write this first)</label><input id="answer-best" maxlength="300" autocomplete="off">
+<label for="answer-position">You say this point is</label><select id="answer-position"><option value="">not marked</option><option value="agree">agreed</option><option value="disagree">disagreed</option><option value="dont_know">don't know</option><option value="partly">part of it</option></select>
+<label for="answer-line">Which line from the prove sheet it touches (for example (a))</label><input id="answer-line" maxlength="20" autocomplete="off">
+<label for="answer-answer">My answer</label><input id="answer-answer" maxlength="300" autocomplete="off">
+<label for="answer-proof">My proof</label><input id="answer-proof" maxlength="300" autocomplete="off">
+<button id="answer-point-go">Save this point</button>
+<h3>They say one thing, a paper says another</h3>
+<label for="answer-they-say">They say</label><input id="answer-they-say" maxlength="300" autocomplete="off">
+<label for="answer-they-source">Where that comes from</label><input id="answer-they-source" maxlength="300" autocomplete="off">
+<label for="answer-paper-says">This paper says</label><input id="answer-paper-says" maxlength="300" autocomplete="off">
+<label for="answer-paper-source">Which paper, and where in it</label><input id="answer-paper-source" maxlength="300" autocomplete="off">
+<button id="answer-conflict-go">Record both, with their sources</button>
+<h3>Check what they say the law is</h3>
+<label for="answer-claim">Their claim about the law, in their words</label><input id="answer-claim" maxlength="300" autocomplete="off">
+<label for="answer-claim-doc">Locked document with the law</label><input id="answer-claim-doc" maxlength="120" autocomplete="off">
+<label for="answer-claim-section">Section number in that document</label><input id="answer-claim-section" maxlength="40" autocomplete="off">
+<button id="answer-law-go">Check it against the locked text</button>
+<div id="answer-law-out"></div>
+<button id="answer-build-go">Build the short response</button>
+<pre id="answer-print"></pre>
+</div>
 <form id="newcase">
 <h2>Start a practice case</h2>
 <p>Practice mode: use made-up details only. The matter ID is made for you; you never type one.</p>

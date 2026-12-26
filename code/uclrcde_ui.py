@@ -2599,3 +2599,50 @@ def _workspace(config: dict, data: dict) -> dict:
     if op == "prove_sign":
         return home.sign_prove_split(db, data["case_id"], sheet_id, data["lawyer_name"])
     return home.render_prove_sheet(db, data["case_id"], sheet_id)
+
+
+# ---------------------------------------------------------------- B26 job 3b: answer their paper (apccs #608)
+# Existing bytes above are unchanged. New ops: answer_start (their
+# paper opened against a 3a prove sheet), answer_view, answer_point
+# (the other side's best answer is asked for first; an answer of your
+# own is refused until it is there), answer_conflict ("they say X,
+# this paper says Y" as two facts with two sources, never "they
+# lied"), answer_law_check (their claim about the law against the
+# locked text: found and same, found and different, or not found)
+# and answer_build (the short response: the order, the points in
+# dispute with proof, one line for what is not relevant).
+# Every other op goes to the previous layer unchanged.
+
+_B26J3B_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B26 job 3b layer: answer ops; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op not in ("answer_start", "answer_view", "answer_point",
+                  "answer_conflict", "answer_law_check", "answer_build"):
+        return _B26J3B_PREV_WORKSPACE(config, data)
+    import uclrcde_home as home
+
+    db = config["db_path"]
+    if op == "answer_start":
+        return home.start_answer_paper(db, data["case_id"], data["sheet_id"],
+                                       data["title"], data["paragraphs"])
+    if op == "answer_law_check":
+        return home.check_law_claim(db, data["case_id"], data["doc_id"],
+                                    data["section_label"], data["claim_text"])
+    paper_id = data["paper_id"]
+    if op == "answer_view":
+        return home.answer_paper_view(db, data["case_id"], paper_id)
+    if op == "answer_point":
+        return home.record_answer_point(
+            db, data["case_id"], paper_id, data["n"],
+            other_side_best=data.get("other_side_best", ""),
+            position=data.get("position", ""), line_id=data.get("line_id", ""),
+            answer=data.get("answer", ""), proof=data.get("proof", ""),
+            relevant=data.get("relevant", True))
+    if op == "answer_conflict":
+        return home.record_said_vs_paper(
+            db, data["case_id"], paper_id, data["they_say"], data["they_source"],
+            data["paper_says"], data["paper_source"])
+    return home.build_short_response(db, data["case_id"], paper_id)

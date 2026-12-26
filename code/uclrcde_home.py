@@ -1611,3 +1611,274 @@ def render_prove_sheet(db_path, case_id: str, sheet_id) -> dict:
     return {"status": "OK", "sheet_id": view["sheet_id"], "text": "\n".join(out) + "\n",
             "holes": holes, "check_status": view["check_status"],
             "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+# ------------------------------------------------------------------
+# Answer their paper, one point at a time (apccs #608, B26 job 3b).
+# Builds on the 3a prove sheet above and on
+# uclrcde_core.draft_point_by_point_response for the final response.
+#
+# Their paragraph sits at the top, one at a time. For each one the
+# person first writes the OTHER side's best answer — the app asks for
+# it first, and an answer of your own is refused until it is there.
+# Then: agree, disagree, don't know, or part of it; which line from
+# 3a it touches; my answer; my proof.
+#
+# "They say X, and this paper says Y" goes in as two facts with two
+# sources. It is never written as "they lied": the two statements are
+# kept side by side, each with where it came from.
+#
+# Their claims about the law are checked against the locked text:
+# found and the same words, found but different words, or not found.
+# Nothing is taken from memory and nothing is invented.
+#
+# The result is a short response: the order you want, the points in
+# dispute with your proof for each, and one line for anything that
+# is not relevant. Nothing here says who will win.
+
+_ANSWER_POSITIONS = ("agree", "disagree", "dont_know", "partly")
+_ANSWER_TABLE = """
+CREATE TABLE IF NOT EXISTS answer_papers (
+    paper_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id TEXT NOT NULL,
+    sheet_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    paragraphs_json TEXT NOT NULL,
+    entries_json TEXT NOT NULL,
+    conflicts_json TEXT NOT NULL,
+    created_on TEXT NOT NULL
+)
+"""
+
+
+def _answer_conn(db_path):
+    conn = core.open_uclrcde_db(db_path)
+    conn.executescript(_ANSWER_TABLE)
+    return conn
+
+
+def _answer_load(db_path, case_id: str, paper_id) -> dict:
+    conn = _answer_conn(db_path)
+    try:
+        row = conn.execute(
+            "SELECT paper_id, case_id, sheet_id, title, paragraphs_json,"
+            " entries_json, conflicts_json FROM answer_papers"
+            " WHERE paper_id = ?", (paper_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None or row[1] != case_id:
+        raise ValueError(f"unknown answer paper: {paper_id}")
+    return {"paper_id": row[0], "case_id": row[1], "sheet_id": row[2],
+            "title": row[3], "paragraphs": _prove_json.loads(row[4]),
+            "entries": _prove_json.loads(row[5]),
+            "conflicts": _prove_json.loads(row[6])}
+
+
+def _answer_save(db_path, paper: dict) -> None:
+    conn = _answer_conn(db_path)
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE answer_papers SET entries_json = ?,"
+                " conflicts_json = ? WHERE paper_id = ?",
+                (_prove_json.dumps(paper["entries"]),
+                 _prove_json.dumps(paper["conflicts"]), paper["paper_id"]))
+    finally:
+        conn.close()
+
+
+def start_answer_paper(db_path, case_id: str, sheet_id, title: str,
+                       paragraphs, *, today: str | None = None) -> dict:
+    """Open their paper against a 3a prove sheet: their paragraphs,
+    one at a time, in the order they wrote them."""
+    sheet = _prove_load(db_path, case_id, sheet_id)
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("say whose paper this is (a title for their paper)")
+    if isinstance(paragraphs, str) or not isinstance(paragraphs, list) or not paragraphs:
+        raise ValueError("their paper needs at least one paragraph")
+    cleaned = []
+    for index, text in enumerate(paragraphs, 1):
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"paragraph {index} of their paper is empty")
+        cleaned.append({"n": index, "text": text.strip()})
+    conn = _answer_conn(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO answer_papers (case_id, sheet_id, title,"
+                " paragraphs_json, entries_json, conflicts_json, created_on)"
+                " VALUES (?, ?, ?, ?, '{}', '[]', ?)",
+                (case_id, sheet["sheet_id"], title.strip(),
+                 _prove_json.dumps(cleaned), _today(today)))
+        paper_id = cursor.lastrowid
+    finally:
+        conn.close()
+    return answer_paper_view(db_path, case_id, paper_id)
+
+
+def answer_paper_view(db_path, case_id: str, paper_id) -> dict:
+    paper = _answer_load(db_path, case_id, paper_id)
+    sheet = _prove_load(db_path, case_id, paper["sheet_id"])
+    shown = []
+    for para in paper["paragraphs"]:
+        entry = paper["entries"].get(str(para["n"])) or {}
+        shown.append({**para, "entry": entry,
+                      "answered": bool(entry.get("answer")),
+                      "other_side_first": bool(entry.get("other_side_best"))})
+    return {"status": "OK", "paper_id": paper["paper_id"], "case_id": case_id,
+            "sheet_id": paper["sheet_id"], "title": paper["title"],
+            "order_wanted": sheet["order_wanted"],
+            "line_ids": [line["line_id"] for line in sheet["lines"]],
+            "paragraphs": shown, "conflicts": paper["conflicts"],
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def record_answer_point(db_path, case_id: str, paper_id, n,
+                        other_side_best: str = "", position: str = "",
+                        line_id: str = "", answer: str = "",
+                        proof: str = "", relevant: bool = True) -> dict:
+    """One paragraph of their paper. The other side's best answer is
+    asked for FIRST: an answer of your own is refused until it is
+    written (here or already recorded). Then your position, the 3a
+    line it touches, your answer and your proof."""
+    paper = _answer_load(db_path, case_id, paper_id)
+    sheet = _prove_load(db_path, case_id, paper["sheet_id"])
+    numbers = [para["n"] for para in paper["paragraphs"]]
+    if n not in numbers:
+        raise ValueError(f"their paper has no paragraph {n}")
+    if position not in _ANSWER_POSITIONS + ("",):
+        raise ValueError("position must be agree, disagree, dont_know, partly or empty")
+    line_ids = [line["line_id"] for line in sheet["lines"]]
+    if line_id and line_id not in line_ids:
+        raise ValueError(f"unknown line from the prove sheet: {line_id}")
+    for label, value in (("other_side_best", other_side_best),
+                         ("answer", answer), ("proof", proof)):
+        if not isinstance(value, str):
+            raise ValueError(f"{label} must be text")
+    if not isinstance(relevant, bool):
+        raise ValueError("relevant must be true or false")
+    entry = dict(paper["entries"].get(str(n)) or {})
+    best = other_side_best.strip() or entry.get("other_side_best", "")
+    if answer.strip() and not best:
+        raise ValueError(
+            "write the other side's best answer first; then your own "
+            "answer. Nothing was recorded.")
+    entry.update({"other_side_best": best, "position": position,
+                  "line_id": line_id, "answer": answer.strip(),
+                  "proof": proof.strip(), "relevant": relevant})
+    paper["entries"][str(n)] = entry
+    _answer_save(db_path, paper)
+    return answer_paper_view(db_path, case_id, paper_id)
+
+
+def record_said_vs_paper(db_path, case_id: str, paper_id,
+                         they_say: str, they_source: str,
+                         paper_says: str, paper_source: str) -> dict:
+    """"They say X, and this paper says Y" goes in as two facts with
+    two sources, side by side. It is never written as "they lied":
+    the two statements are kept as they are, each with its source."""
+    paper = _answer_load(db_path, case_id, paper_id)
+    for label, value in (("they_say", they_say), ("they_source", they_source),
+                         ("paper_says", paper_says), ("paper_source", paper_source)):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{label} must be non-empty text: both statements "
+                             "need their source")
+    pair = {"they_say": {"text": they_say.strip(), "source": they_source.strip()},
+            "paper_says": {"text": paper_says.strip(), "source": paper_source.strip()},
+            "note": ("Two statements that do not match. Each is kept with "
+                     "its source; neither is called a lie here.")}
+    paper["conflicts"].append(pair)
+    _answer_save(db_path, paper)
+    return {"status": "RECORDED", "conflict": pair,
+            "conflicts": paper["conflicts"]}
+
+
+def check_law_claim(db_path, case_id: str, doc_id: str,
+                    section_label: str, claim_text: str) -> dict:
+    """Check their claim about the law against the locked text:
+    FOUND_SAME (their words are in the locked section, word for
+    word), FOUND_DIFFERENT (the section is there but their words are
+    not its words), or NOT_FOUND (the section does not say this).
+    The claim is compared with the locked document only."""
+    if isinstance(doc_id, list) or not isinstance(doc_id, str) or not doc_id.strip():
+        raise ValueError("doc_id must name one locked document")
+    if not isinstance(claim_text, str) or not claim_text.strip():
+        raise ValueError("the claim about the law must be non-empty text")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        row = conn.execute(
+            "SELECT raw_text, sha256 FROM source_documents"
+            " WHERE doc_id = ? AND case_id = ?", (doc_id, case_id)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise ValueError(f"{doc_id} is not locked for this case; the law is "
+                         "checked against the locked text, not from memory")
+    raw_text, stored_hash = row
+    if _prove_hashlib.sha256(raw_text.encode("utf-8")).hexdigest() != stored_hash:
+        raise ValueError("the locked document no longer matches its sealed hash; nothing was checked")
+    section_text = _prove_extract_section(raw_text, section_label)
+
+    def _norm(text: str) -> str:
+        return " ".join(text.split()).strip().lower()
+
+    claim_norm = _norm(claim_text)
+    section_norm = _norm(section_text)
+    if claim_norm in section_norm:
+        result = "FOUND_SAME"
+        note = "Their words are in the locked section, word for word."
+    else:
+        claim_words = set(re.findall(r"[a-z0-9]+", claim_norm))
+        section_words = set(re.findall(r"[a-z0-9]+", section_norm))
+        overlap = (len(claim_words & section_words) / len(claim_words)) if claim_words else 0.0
+        if overlap >= 0.5:
+            result = "FOUND_DIFFERENT"
+            note = ("The locked section is about this, but their words are "
+                    "not its words. The section's own words are shown.")
+        else:
+            result = "NOT_FOUND"
+            note = "The locked section does not say this."
+    return {"status": result, "doc_id": doc_id, "section_label": str(section_label).strip(),
+            "section_text": section_text, "claim": claim_text.strip(),
+            "note": note, "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def build_short_response(db_path, case_id: str, paper_id) -> dict:
+    """The result: a short response. The order you want, the points
+    in dispute with your proof for each, and one line for anything
+    that is not relevant. Built with
+    uclrcde_core.draft_point_by_point_response; every paragraph must
+    be answered or marked not relevant first."""
+    paper = _answer_load(db_path, case_id, paper_id)
+    sheet = _prove_load(db_path, case_id, paper["sheet_id"])
+    claims, answers = [], []
+    disputed, agreed, not_relevant = [], [], []
+    for para in paper["paragraphs"]:
+        entry = paper["entries"].get(str(para["n"])) or {}
+        claims.append(para["text"])
+        if entry.get("relevant") is False:
+            one_line = "This point is not relevant to the order asked for."
+            answers.append(one_line)
+            not_relevant.append({"n": para["n"], "line": one_line})
+            continue
+        if not (entry.get("answer") or "").strip():
+            raise ValueError(
+                f"paragraph {para['n']} has no answer yet; answer every "
+                "point, or mark it not relevant, before the response is built")
+        answers.append(entry["answer"])
+        if entry.get("position") in ("disagree", "partly", "dont_know"):
+            disputed.append({"n": para["n"], "position": entry["position"],
+                             "line_id": entry.get("line_id", ""),
+                             "their_text": para["text"],
+                             "my_answer": entry["answer"],
+                             "my_proof": entry.get("proof", ""),
+                             "other_side_best": entry.get("other_side_best", "")})
+        elif entry.get("position") == "agree":
+            agreed.append(para["n"])
+    draft = core.draft_point_by_point_response(
+        db_path, case_id, claims, answers, [])
+    return {"status": "OK", "paper_id": paper["paper_id"],
+            "order_wanted": sheet["order_wanted"],
+            "disputed": disputed, "agreed_points": agreed,
+            "not_relevant": not_relevant, "conflicts": paper["conflicts"],
+            "draft": draft, "notice": core.LEGAL_INFORMATION_NOTICE}
