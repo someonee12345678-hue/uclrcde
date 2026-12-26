@@ -35,6 +35,34 @@
 <h2>Who's who</h2>
 <div id="home-whos"></div>
 </div>
+<div id="youarehere">
+<h2>Your case</h2>
+<div id="home-overview"></div>
+<div id="home-cases"></div>
+<h3>Restart file</h3>
+<p>One file that restarts this case in any chat or on a new phone: facts with their status, papers, your stop on the map and open questions.</p>
+<button id="home-restart-go">Make the restart file</button>
+<pre id="home-restart"></pre>
+</div>
+<div id="chatcheck">
+<h2>Before a chat gets too long</h2>
+<p>Paste what you have copied into the current chat. If it is getting long, the app warns you, says what will be forgotten first, and hands you a fresh packet &mdash; rules first, question last.</p>
+<label for="home-chat">What you copied into the chat</label><textarea id="home-chat" rows="4"></textarea>
+<label for="home-chat-q">Your question</label><input id="home-chat-q" maxlength="300" autocomplete="off">
+<button id="home-chat-go">Check the chat</button>
+<div id="home-chat-out"></div>
+</div>
+<div id="research">
+<h2>Research branches</h2>
+<p>A side note can become a research branch. When the branch comes back, it returns as one finding with its source.</p>
+<label for="home-note">Side note</label><input id="home-note" maxlength="300" autocomplete="off">
+<button id="home-branch-go">Start a research branch</button>
+<label for="home-branch-id">Branch</label><input id="home-branch-id" maxlength="40" autocomplete="off">
+<label for="home-finding">Finding</label><input id="home-finding" maxlength="300" autocomplete="off">
+<label for="home-source">Source</label><input id="home-source" maxlength="300" autocomplete="off">
+<button id="home-finish-go">Bring the branch back</button>
+<div id="home-findings"></div>
+</div>
 <form id="newcase">
 <h2>Start a practice case</h2>
 <p>Practice mode: use made-up details only. The matter ID is made for you; you never type one.</p>

@@ -1038,5 +1038,58 @@
       }
     } catch (error) { /* the lists are read from this phone; a failed load leaves the sections empty */ }
   };
+  const renderHome2b = async () => {
+    try {
+      const overview = await workspace("home_overview");
+      const box = el("home-overview");
+      box.replaceChildren();
+      box.append(node("p", overview.stop_line));
+      if (overview.next_step) box.append(node("p", "Next step: " + overview.next_step.title));
+      box.append(node("p", overview.next_date ? "Next date recorded for this case." : "Next date: none recorded. Dates are not checked until a lawyer signs them."));
+      for (const item of overview.missing || []) box.append(node("p", "Missing: " + (item.missing || JSON.stringify(item))));
+      const list = await workspace("home_cases");
+      const cases = el("home-cases");
+      cases.replaceChildren();
+      for (const item of list.cases || []) {
+        const row = node("p");
+        row.append(node("span", item.title + (item.closed ? " (closed)" : "") + (item.next_step ? " — next: " + item.next_step : "")));
+        const button = node("button", item.closed ? "Open again" : "Close case");
+        const caseId = item.case_id;
+        const closed = item.closed;
+        button.addEventListener("click", async () => { await workspace(closed ? "home_reopen" : "home_close", {case_id: caseId}); await renderHome2b(); });
+        row.append(button);
+        cases.append(row);
+      }
+      const findings = await workspace("home_findings");
+      const found = el("home-findings");
+      found.replaceChildren();
+      for (const item of findings.findings || []) found.append(node("p", item.branch_id + ": " + item.finding + " (source: " + item.source + ")"));
+    } catch (error) { /* no case selected yet */ }
+  };
+  on(el("home-restart-go"), async () => {
+    const restart = await workspace("home_restart");
+    el("home-restart").textContent = JSON.stringify(restart, null, 1);
+  });
+  on(el("home-chat-go"), async () => {
+    const result = await workspace("home_chat_check", {copied_text: el("home-chat").value, question: el("home-chat-q").value});
+    const out = el("home-chat-out");
+    out.replaceChildren();
+    if (!result.warning) { out.append(node("p", "This chat is not near the length where things start to be forgotten.")); return; }
+    out.append(node("p", "This chat is long. The start of it is the first thing a chat forgets:"));
+    for (const line of result.forgotten_first) out.append(node("p", line));
+    out.append(node("p", "Start a fresh chat with this packet — rules first, your question last:"));
+    const pre = node("pre"); pre.textContent = result.fresh_packet; out.append(pre);
+  });
+  on(el("home-branch-go"), async () => {
+    const started = await workspace("home_branch_start", {note_text: el("home-note").value});
+    el("home-branch-id").value = started.branch_id;
+    note("Research branch " + started.branch_id + " started.");
+  });
+  on(el("home-finish-go"), async () => {
+    const result = await workspace("home_branch_finish", {branch_id: el("home-branch-id").value, finding: el("home-finding").value, source: el("home-source").value});
+    note(result.status === "RECORDED" ? "Finding recorded with its source." : "That branch already came back: " + result.finding);
+    await renderHome2b();
+  });
   loadHomeLists();
+  renderHome2b();
 })();

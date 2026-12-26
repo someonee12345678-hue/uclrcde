@@ -629,3 +629,469 @@ WHOS_WHO = [
 def whos_who() -> dict:
     """Who's who in a case: what each person can and can't tell you."""
     return {"status": "OK", "people": WHOS_WHO}
+
+
+# ------------------------------------------------------------------
+# The rest of the home page (apccs #607, 2b): you are here, the case
+# list with close and reopen, the restart file, the chat-length
+# warning, and research branches.
+#
+# "You are here" is composed from pieces that already keep the truth:
+# the case map (uclrcde_map) for the twelve stops, the route view
+# (uclrcde_ui_route.build_route_view) for where the person is on the
+# loaded route, and the case summary (uclrcde_packet.case_summary) for
+# the next date and what is missing. Nothing here keeps a second copy
+# of any of that; close/reopen and research branches are home-page
+# records of their own, and closing a case deletes nothing.
+
+_CASE_EVENTS_TABLE = """
+CREATE TABLE IF NOT EXISTS home_case_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    on_date TEXT NOT NULL
+)
+"""
+
+_FINDINGS_TABLE = """
+CREATE TABLE IF NOT EXISTS home_findings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL UNIQUE,
+    finding TEXT NOT NULL,
+    source TEXT NOT NULL,
+    recorded_on TEXT NOT NULL
+)
+"""
+
+_BRANCHES_TABLE = """
+CREATE TABLE IF NOT EXISTS home_branches (
+    branch_id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    note TEXT NOT NULL,
+    created_on TEXT NOT NULL
+)
+"""
+
+# A chat on a phone screen holds only so much before its start is
+# forgotten. The warning comes early, well before the packet itself
+# would stop fitting: 24,000 characters is roughly 6,000 words.
+CHAT_WARN_CHARS = 24000
+
+
+def _today(today: str | None) -> str:
+    return today or datetime.date.today().isoformat()
+
+
+def _matter_row(db_path, case_id: str) -> dict:
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        row = conn.execute(
+            "SELECT matter_id, title, jurisdiction, court_level, filing_role,"
+            " registered_at FROM matters WHERE matter_id = ?",
+            (case_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise ValueError(f"unknown case: {case_id}")
+    return {"case_id": row[0], "title": row[1], "jurisdiction": row[2],
+            "court_level": row[3], "filing_role": row[4], "registered_at": row[5]}
+
+
+def case_closed(db_path, case_id: str) -> bool:
+    """The latest close/reopen event decides. No event means open."""
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        conn.executescript(_CASE_EVENTS_TABLE)
+        row = conn.execute(
+            "SELECT kind FROM home_case_events WHERE case_id = ? ORDER BY id DESC"
+            " LIMIT 1", (case_id,)).fetchone()
+        return bool(row and row[0] == "CLOSED")
+    finally:
+        conn.close()
+
+
+def close_case(db_path, case_id: str, *, today: str | None = None) -> dict:
+    """Close a case. Nothing is deleted: the case, its papers and its
+    record all stay, and reopening is the same door back."""
+    _matter_row(db_path, case_id)
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        with conn:
+            conn.executescript(_CASE_EVENTS_TABLE)
+            conn.execute(
+                "INSERT INTO home_case_events (case_id, kind, on_date) VALUES (?, 'CLOSED', ?)",
+                (case_id, _today(today)))
+    finally:
+        conn.close()
+    return {"status": "CLOSED", "case_id": case_id, "closed": True}
+
+
+def reopen_case(db_path, case_id: str, *, today: str | None = None) -> dict:
+    """Open a closed case again. The close event stays in the record."""
+    _matter_row(db_path, case_id)
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        with conn:
+            conn.executescript(_CASE_EVENTS_TABLE)
+            conn.execute(
+                "INSERT INTO home_case_events (case_id, kind, on_date) VALUES (?, 'REOPENED', ?)",
+                (case_id, _today(today)))
+    finally:
+        conn.close()
+    return {"status": "REOPENED", "case_id": case_id, "closed": False}
+
+
+def _route_position(db_path, case_id: str) -> dict:
+    """Where the person is on the loaded route, and the map stop that
+    holds it. No route loaded is a normal answer, not an error."""
+    import uclrcde_route as route
+    import uclrcde_ui_route as ui_route
+
+    stops = []
+    try:
+        import uclrcde_map as cmap
+
+        stops = cmap.build_case_map(db_path, case_id)["stops"]
+    except Exception:
+        stops = []
+    try:
+        view = ui_route.build_route_view(db_path, case_id, route.MAP_ID)
+    except Exception:
+        return {"stop": None, "next_step": None,
+                "line": "No route is loaded for this case yet. The map still works."}
+    where = view["where_you_are"]
+    if not isinstance(where, dict):
+        return {"stop": stops[-1] if stops else None, "next_step": None,
+                "line": "Every step on the loaded route is done."}
+    current = None
+    for stop in stops:
+        if stop.get("rule") and stop["rule"]["name"] == where.get("name"):
+            current = stop
+            break
+    following = None
+    if current is not None:
+        for stop in stops:
+            if stop["n"] == current["n"] + 1:
+                following = stop
+                break
+    return {"stop": current, "next_step": following,
+            "line": f"You are at: {where.get('name')} (route step {where.get('step_id')})."}
+
+
+def home_overview(db_path, case_id: str) -> dict:
+    """You are here: the stop on the map, the next step, the next date
+    and what is missing (apccs #607, 2b point 1)."""
+    import uclrcde_packet as packet
+
+    matter = _matter_row(db_path, case_id)
+    summary = packet.case_summary(db_path, case_id)
+    sections = summary.get("sections", {}) if summary.get("status") == "OK" else {}
+    position = _route_position(db_path, case_id)
+    deadlines = sections.get("Next deadlines") or []
+    return {
+        "status": "OK", "case_id": case_id, "title": matter["title"],
+        "closed": case_closed(db_path, case_id),
+        "stop": position["stop"], "stop_line": position["line"],
+        "next_step": position["next_step"],
+        "next_date": deadlines[0] if deadlines else None,
+        "deadlines_status": "NOT CHECKED",
+        "missing": sections.get("Missing information") or [],
+        "notice": core.LEGAL_INFORMATION_NOTICE,
+    }
+
+
+def list_cases(db_path) -> dict:
+    """Every case in a list, each with its next step and date. Closed
+    cases stay in the list, marked closed (apccs #607, 2b point 2)."""
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        ids = [row[0] for row in conn.execute(
+            "SELECT matter_id FROM matters ORDER BY registered_at, matter_id").fetchall()]
+    finally:
+        conn.close()
+    cases = []
+    for case_id in ids:
+        item = {"case_id": case_id, "title": _matter_row(db_path, case_id)["title"],
+                "closed": case_closed(db_path, case_id),
+                "next_step": None, "next_date": None}
+        try:
+            overview = home_overview(db_path, case_id)
+            if overview["next_step"]:
+                item["next_step"] = overview["next_step"]["title"]
+            elif overview["stop"]:
+                item["next_step"] = overview["stop"]["title"]
+            item["next_date"] = overview["next_date"]
+        except Exception:
+            pass
+        cases.append(item)
+    return {"status": "OK", "cases": cases}
+
+
+def build_restart_file(db_path, case_id: str, *, today: str | None = None) -> dict:
+    """One file that restarts the case in any chat or on a new phone:
+    the case itself, its papers in full, its timeline, its facts with
+    their status, its stop on the map and its open questions
+    (apccs #607, 2b point 3)."""
+    import uclrcde_packet as packet
+    import uclrcde_route as route
+    import uclrcde_ui_route as ui_route
+
+    matter = _matter_row(db_path, case_id)
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        papers = [{"doc_id": doc_id, "title": title, "source_type": kind,
+                   "sha256": digest, "raw_text": text}
+                  for doc_id, title, kind, digest, text in conn.execute(
+                      "SELECT doc_id, title, source_type, sha256, raw_text"
+                      " FROM source_documents WHERE case_id = ?"
+                      " AND source_type != ? ORDER BY rowid",
+                      (case_id, packet._MESSAGE_TYPE)).fetchall()]
+        threads = []
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'"
+                        " AND name='spine_threads'").fetchone():
+            threads = [{"thread_id": t, "kind": k, "title": ti}
+                       for t, k, ti in conn.execute(
+                           "SELECT thread_id, kind, title FROM spine_threads"
+                           " WHERE case_id = ? ORDER BY rowid", (case_id,)).fetchall()]
+        import uclrcde_case_spine as spine
+
+        timeline = spine._rows_of_case(conn, case_id)
+        questions = [{"message_id": row["message_id"], "text": row["text"]}
+                     for row in packet._message_rows(conn, case_id)
+                     if row["classification"] == "QUESTION"]
+    finally:
+        conn.close()
+    route_loaded = any(paper["doc_id"] == route.PCFR_DOC_ID for paper in papers)
+    done_steps = []
+    if route_loaded:
+        done_steps = ui_route._done_list(db_path, case_id, route.MAP_ID)
+    summary = packet.case_summary(db_path, case_id)
+    sections = summary.get("sections", {}) if summary.get("status") == "OK" else {}
+    overview = home_overview(db_path, case_id)
+    return {
+        "format": "uclrcde-restart", "version": 1,
+        "exported_on": _today(today),
+        "case": matter, "closed": case_closed(db_path, case_id),
+        "papers": papers, "threads": threads, "timeline": timeline,
+        "route": {"loaded": route_loaded, "map_id": route.MAP_ID,
+                  "done_steps": done_steps},
+        "facts": sections.get("Facts in time order") or [],
+        "stop_on_map": overview["stop"]["title"] if overview["stop"] else None,
+        "stop_line": overview["stop_line"],
+        "open_questions": sections.get("Open questions") or [],
+        "questions": questions,
+        "missing": sections.get("Missing information") or [],
+    }
+
+
+def rebuild_case(db_path, restart: dict, *, today: str | None = None) -> dict:
+    """Rebuild a case on an empty phone from its restart file. Every
+    paper is re-locked and its hash checked against the file; the
+    route, the timeline, the done steps and the open questions are
+    recorded again. Anything that cannot be rebuilt is named in
+    'problems', never silently dropped."""
+    import uclrcde_case_spine as spine
+    import uclrcde_packet as packet
+    import uclrcde_route as route
+    import uclrcde_ui_route as ui_route
+
+    if not isinstance(restart, dict) or restart.get("format") != "uclrcde-restart":
+        raise ValueError("that is not a uclrcde restart file")
+    matter = restart["case"]
+    case_id = matter["case_id"]
+    core.init_uclrcde_db_and_register_matter(
+        db_path, case_id, matter["title"], matter["jurisdiction"],
+        matter["court_level"], matter["filing_role"])
+    problems: list[str] = []
+    route_doc_ids = {route.PCFR_DOC_ID, route.FLA_DOC_ID}
+    papers_done = 0
+    for paper in restart["papers"]:
+        if restart["route"]["loaded"] and paper["doc_id"] in route_doc_ids:
+            continue  # load_route below locks these again, word for word
+        core.ingest_and_lock_legal_source_document(
+            db_path, case_id, paper["doc_id"], paper["title"],
+            paper["raw_text"], paper["source_type"])
+        papers_done += 1
+    if restart["route"]["loaded"]:
+        route.load_route(db_path, case_id)
+        papers_done += len(route_doc_ids)
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        stored = {doc_id: digest for doc_id, digest in conn.execute(
+            "SELECT doc_id, sha256 FROM source_documents WHERE case_id = ?",
+            (case_id,)).fetchall()}
+    finally:
+        conn.close()
+    for paper in restart["papers"]:
+        if stored.get(paper["doc_id"]) != paper["sha256"]:
+            problems.append(f"paper {paper['doc_id']}: hash does not match after rebuild")
+    for thread in restart["threads"]:
+        try:
+            spine.add_thread(db_path, case_id, thread["thread_id"],
+                             thread["kind"], thread["title"])
+        except ValueError as error:
+            problems.append(f"thread {thread['thread_id']}: {error}")
+    rows_done = 0
+    for row in restart["timeline"]:
+        try:
+            spine.add_timeline_row(db_path, case_id, {
+                key: row[key] for key in (
+                    "event_date", "date_certainty", "doc_date", "source_ref",
+                    "verbatim_quote", "doc_type", "parties", "threads",
+                    "significance", "links")})
+            rows_done += 1
+        except (ValueError, KeyError) as error:
+            problems.append(f"timeline row {row.get('row_id')}: {error}")
+    steps_done = 0
+    for step in restart["route"]["done_steps"]:
+        try:
+            ui_route.record_done_step(
+                db_path, case_id, restart["route"]["map_id"],
+                {"kind": "DONE", "step_id": step["step_id"],
+                 "done_on": step["done_on"], "proof_doc_id": step["proof_doc_id"],
+                 "proof_quote": step["proof_quote"]},
+                f"{step['done_on']}T09:00:00+00:00")
+            steps_done += 1
+        except ValueError as error:
+            problems.append(f"done step {step['step_id']}: {error}")
+    questions_done = 0
+    for question in restart["questions"]:
+        try:
+            core.ingest_and_lock_legal_source_document(
+                db_path, case_id, question["message_id"], "Incoming message",
+                question["text"], packet._MESSAGE_TYPE)
+        except ValueError:
+            pass  # already locked with this text; the sort below decides
+        result = packet.sort_incoming_message(
+            db_path, case_id,
+            {"text": question["text"], "message_id": question["message_id"]},
+            "QUESTION")
+        if result.get("status") == "QUESTION":
+            questions_done += 1
+        else:
+            problems.append(f"question {question['message_id']}: {result.get('reason')}")
+    if restart["closed"]:
+        close_case(db_path, case_id, today=today)
+    return {"status": "REBUILT" if not problems else "REBUILT_WITH_PROBLEMS",
+            "case_id": case_id, "papers": papers_done,
+            "timeline_rows": rows_done, "questions": questions_done,
+            "done_steps": steps_done, "problems": problems}
+
+
+def check_chat_length(db_path, case_id: str, copied_text: str, *,
+                      question: str | None = None,
+                      warn_at_chars: int = CHAT_WARN_CHARS) -> dict:
+    """Count what the person has copied into the current chat. Past
+    the warning line, say what will be forgotten first — the start of
+    the chat — and hand over a fresh packet with the rules first and
+    the question last, as the packets are built today
+    (apccs #607, 2b point 4)."""
+    import uclrcde_packet as packet
+
+    if not isinstance(copied_text, str):
+        raise ValueError("copied_text must be text")
+    chars = len(copied_text)
+    lines = [line.strip() for line in copied_text.splitlines() if line.strip()]
+    warning = chars >= warn_at_chars
+    result = {"status": "OK", "chars": chars, "words": len(copied_text.split()),
+              "warn_at_chars": warn_at_chars, "warning": warning,
+              "forgotten_first": lines[:3] if warning else [],
+              "fresh_packet": None}
+    if not warning:
+        return result
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        law_texts = [(title, text) for _doc_id, title, text in conn.execute(
+            "SELECT doc_id, title, raw_text FROM source_documents"
+            " WHERE case_id = ? AND source_type IN ('REGULATION', 'ACT', 'PUBLIC_LAW')"
+            " ORDER BY rowid", (case_id,)).fetchall()]
+    finally:
+        conn.close()
+    summary = packet.case_summary(db_path, case_id)
+    sections = summary.get("sections", {}) if summary.get("status") == "OK" else {}
+    parts = ["RULES FIRST — so they are not the part that gets forgotten"]
+    for title, text in law_texts:
+        parts.append(f"\n--- {title} ---\n{text}")
+    parts.append("\nYOUR CASE")
+    for label, value in sections.items():
+        parts.append(f"{label}: {value}")
+    parts.append("\nYOUR QUESTION LAST")
+    parts.append(question or (lines[-1] if lines else ""))
+    result["fresh_packet"] = "\n".join(parts)
+    return result
+
+
+def start_research_branch(db_path, case_id: str, note_text: str, *,
+                          today: str | None = None) -> dict:
+    """A side note becomes a research branch (apccs #607, 2b point 5).
+    The note is kept with the branch until the branch comes back as
+    one finding with its source."""
+    _matter_row(db_path, case_id)
+    if not isinstance(note_text, str) or not note_text.strip():
+        raise ValueError("a research branch starts from a side note: give its text")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        with conn:
+            conn.executescript(_BRANCHES_TABLE)
+            count = conn.execute(
+                "SELECT COUNT(*) FROM home_branches WHERE case_id = ?",
+                (case_id,)).fetchone()[0]
+            branch_id = f"BRANCH-{count + 1}"
+            conn.execute(
+                "INSERT INTO home_branches (branch_id, case_id, note, created_on)"
+                " VALUES (?, ?, ?, ?)",
+                (branch_id, case_id, note_text.strip(), _today(today)))
+    finally:
+        conn.close()
+    return {"status": "STARTED", "branch_id": branch_id, "case_id": case_id}
+
+
+def finish_research_branch(db_path, case_id: str, branch_id: str, finding: str,
+                           source: str, *, today: str | None = None) -> dict:
+    """Bring a research branch back as ONE finding with its source.
+    A branch that already came back keeps its first finding."""
+    if not isinstance(finding, str) or not finding.strip():
+        raise ValueError("a finding must say what was found")
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("a finding must name its source")
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        conn.executescript(_BRANCHES_TABLE)
+        conn.executescript(_FINDINGS_TABLE)
+        branch = conn.execute(
+            "SELECT case_id FROM home_branches WHERE branch_id = ?",
+            (branch_id,)).fetchone()
+        if branch is None or branch[0] != case_id:
+            raise ValueError(f"unknown research branch: {branch_id}")
+        existing = conn.execute(
+            "SELECT finding, source FROM home_findings WHERE branch_id = ?",
+            (branch_id,)).fetchone()
+        if existing:
+            return {"status": "ALREADY_RECORDED", "branch_id": branch_id,
+                    "finding": existing[0], "source": existing[1]}
+        with conn:
+            conn.execute(
+                "INSERT INTO home_findings (case_id, branch_id, finding, source,"
+                " recorded_on) VALUES (?, ?, ?, ?, ?)",
+                (case_id, branch_id, finding.strip(), source.strip(), _today(today)))
+    finally:
+        conn.close()
+    return {"status": "RECORDED", "branch_id": branch_id,
+            "finding": finding.strip(), "source": source.strip()}
+
+
+def research_findings(db_path, case_id: str) -> dict:
+    """The findings the research branches brought back, each with its
+    source."""
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        conn.executescript(_FINDINGS_TABLE)
+        rows = conn.execute(
+            "SELECT branch_id, finding, source, recorded_on FROM home_findings"
+            " WHERE case_id = ? ORDER BY id", (case_id,)).fetchall()
+        return {"status": "OK", "findings": [
+            {"branch_id": b, "finding": f, "source": s, "recorded_on": on}
+            for b, f, s, on in rows]}
+    finally:
+        conn.close()
