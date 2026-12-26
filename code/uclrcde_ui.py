@@ -2446,3 +2446,26 @@ def _workspace(config: dict, data: dict) -> dict:
         return {"html": cmap.map_page_html(model),
                 "stops_without_rule": model["stops_without_rule"]}
     return model
+
+
+# ---------------------------------------------------------------- B26 job 1c: the first real route (apccs #606)
+# Existing bytes above are unchanged. Two new ops: route_load loads the
+# BC Provincial Court family route into the case (locked rule extracts,
+# procedure map, route notes, the Form 6 template and the deadline
+# rules, all NOT CHECKED); route_intake takes the five plain questions
+# and returns the person's ordered place on the map. Every other op goes
+# to the previous layer.
+
+_B26J1C_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B26 job 1c layer: route ops; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op not in ("first_route_load", "route_intake"):
+        return _B26J1C_PREV_WORKSPACE(config, data)
+    import uclrcde_route as route
+
+    if op == "route_intake":
+        return route.route_intake(data.get("answers") or {})
+    return route.load_route(config["db_path"], data["case_id"])
