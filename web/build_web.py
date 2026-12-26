@@ -38,6 +38,7 @@ CODE = ROOT / "code"
 PYODIDE_FILES = ("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm",
                  "pyodide-lock.json")
 STAMP_FILES = ("index.html", "app.js", "worker.js", "casefile.js",
+               "front.js", "laws.json",
                "engine.json", "python.json", "words.txt", "version.json",
                "pyodide-fingerprints.json", "PYODIDE.md")
 
@@ -149,11 +150,36 @@ def service_worker(files: list[str]) -> str:
         "});\n")
 
 
+def laws() -> list:
+    """The law the front end searches and quotes: the engine's own
+    stored extracts (uclrcde_route), split per rule. No rule text is
+    written by hand here — one copy, in the engine."""
+    import re
+
+    sys.path.insert(0, str(CODE))
+    import uclrcde_route as route
+
+    out = []
+    for part in re.split(r"\n(?=Rule \d+)", route.PCFR_EXTRACT_TEXT):
+        part = part.strip()
+        m = re.match(r"Rule (\d+)(?: \((\d+)\))?", part)
+        if m:
+            name = f"Rule {m.group(1)}"
+            if m.group(2):
+                name += f" ({m.group(2)})"
+            out.append([name, "Provincial Court Family Rules", part])
+    out.append(["Family Law Act s. 233", "Family Law Act",
+                route.FLA_EXTRACT_TEXT.strip()])
+    return out
+
+
 def build() -> dict:
     import datetime
 
     engine = engine_files()
     library = python_files(engine)
+    (WEB / "laws.json").write_text(json.dumps(laws(), ensure_ascii=False),
+                                   encoding="utf-8")
     (WEB / "engine.json").write_text(json.dumps(engine), encoding="utf-8")
     (WEB / "python.json").write_text(json.dumps(library), encoding="utf-8")
     (WEB / "words.txt").write_text(words(), encoding="utf-8")
