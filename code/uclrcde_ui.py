@@ -2417,3 +2417,32 @@ def _workspace(config: dict, data: dict) -> dict:
         return opened
     return {"html": teacher.lesson_page_html(opened),
             "status": opened["status"], "lawyer_status": opened["lawyer_status"]}
+
+
+# ---------------------------------------------------------------- B26 job 1b: the map (apccs #606)
+# Existing bytes above are unchanged. Three new ops: map_open returns the
+# twelve-stop case map built from the library; map_page returns it as one
+# phone-size page; map_check ticks one stop's "Check it yourself" with a
+# date. Every other op goes to the previous layer.
+
+_B26J1B_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B26 job 1b layer: map ops; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op not in ("map_open", "map_page", "map_check"):
+        return _B26J1B_PREV_WORKSPACE(config, data)
+    import datetime
+
+    import uclrcde_map as cmap
+
+    if op == "map_check":
+        cmap.record_self_check(
+            config["db_path"], data["case_id"], data["stop_id"],
+            data.get("checked_on") or datetime.date.today().isoformat())
+    model = cmap.build_case_map(config["db_path"], data["case_id"])
+    if op == "map_page":
+        return {"html": cmap.map_page_html(model),
+                "stops_without_rule": model["stops_without_rule"]}
+    return model
