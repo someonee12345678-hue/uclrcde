@@ -1247,6 +1247,68 @@
     renderProof(await workspace("proof_view"));
   });
   loadProofInfo();
+  // B26 job 4b (apccs #609): the package.
+  let packageId = null;
+  const renderPackage = view => {
+    const box = el("package-view");
+    box.replaceChildren();
+    box.append(node("p", "Package state: " + view.status + (view.close_reason ? " — " + view.close_reason : "")));
+    const d = view.deponent || {};
+    box.append(node("p", "Affidavit of " + (d.name || "?") + ", " + (d.occupation || "?") + ", the " + (d.relationship || "?") + "."));
+    for (const entry of view.facts || []) {
+      box.append(node("p", (entry.source === "somebody else" ? "Told by " + entry.source_name + " (information and belief): " : "First-hand: ") + entry.fact));
+    }
+    for (const range of view.page_ranges || []) {
+      box.append(node("p", "Exhibit " + range.letter + " — " + range.title + ": pages " + range.page_start + " to " + range.page_end + "."));
+    }
+    if (view.total_pages) box.append(node("p", "The whole package is " + view.total_pages + " pages (the limit is " + view.page_limit + ", exhibits included)."));
+    for (const item of view.exhibits_not_mentioned || []) box.append(node("p", "FLAG: an exhibit in this package is never mentioned in the affidavit (proof number " + item + ")."));
+    for (const item of view.mentions_without_exhibit || []) box.append(node("p", "FLAG: the affidavit mentions a piece of proof that is not an exhibit in this package (proof number " + item + ")."));
+    if (view.paragraphs) {
+      const pre = node("pre", view.paragraphs.map(p => p.text).join("\n\n"));
+      box.append(pre);
+    }
+    box.append(node("p", view.registry_line + " " + view.never_line));
+  };
+  const loadPackageInfo = async () => {
+    const info = await workspace("package_info");
+    const box = el("package-sources");
+    box.replaceChildren();
+    box.append(node("p", info.never_line));
+    for (const key of ["rule_171", "fam_13", "rule_173"]) {
+      const s = (info.sources || {})[key] || {};
+      if (s.name) box.append(node("p", s.name + " — " + s.owner + ". Checked " + (s.checked || "?") + ". " + s.status + ". " + (s.note || "")));
+    }
+  };
+  on(el("package-start-go"), async () => {
+    const started = await workspace("package_start", {sheet_id: proveSheetId, deponent: {name: el("package-name").value, address: el("package-address").value, occupation: el("package-occupation").value, relationship: el("package-relationship").value}});
+    packageId = started.package_id;
+    renderPackage(await workspace("package_view", {package_id: packageId}));
+  });
+  on(el("package-fact-go"), async () => {
+    const data = {package_id: packageId, fact: el("package-fact").value, source: el("package-fact-source").value, source_name: el("package-source-name").value, belief: el("package-belief").value};
+    const item = el("package-fact-exhibit").value;
+    if (item) data.exhibit_item_id = Number(item);
+    await workspace("package_fact", data);
+    renderPackage(await workspace("package_view", {package_id: packageId}));
+  });
+  on(el("package-exhibit-go"), async () => {
+    await workspace("package_exhibit", {package_id: packageId, item_id: Number(el("package-exhibit-item").value), pages: Number(el("package-exhibit-pages").value)});
+    renderPackage(await workspace("package_view", {package_id: packageId}));
+  });
+  on(el("package-build-go"), async () => {
+    await workspace("package_build", {package_id: packageId, affidavit_pages: Number(el("package-affidavit-pages").value)});
+    renderPackage(await workspace("package_view", {package_id: packageId}));
+  });
+  on(el("package-checklist-go"), async () => {
+    const recipients = el("package-recipients").value.split("\n").map(s => s.trim()).filter(Boolean);
+    const list = await workspace("package_checklist", {package_id: packageId, recipients, ticks: {signed_in_front: el("package-tick-signed").checked, copies_enough: el("package-tick-copies").checked, proof_they_got_it: el("package-tick-proof").checked}});
+    const out = ["Ready to hand in? " + (list.ready ? "Yes — every line checks out." : "Not yet.")];
+    for (const item of list.items || []) out.push((item.ok ? "[x] " : "[ ] ") + item.label + " (checked by " + item.checked_by + ")");
+    out.push("", list.registry_line, list.never_line);
+    el("package-checklist").textContent = out.join("\n");
+  });
+  loadPackageInfo();
   loadProveOrder();
   loadHomeLists();
   renderHome2b();

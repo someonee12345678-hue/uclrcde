@@ -2169,3 +2169,749 @@ def proof_items_view(db_path, case_id: str) -> dict:
     return {"status": "OK", "case_id": case_id, "items": items,
             "sources": info["sources"], "ruling_line": info["ruling_line"],
             "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+# ---------------------------------------------------------------- B26 job 4b: the package (apccs #609)
+#
+# One finished package: the affidavit, its exhibits and page numbers
+# through the whole thing, with a front index and one "Ready to hand
+# in?" list. The app never signs, swears, files or sends anything.
+#
+# The affidavit is built from confirmed facts only: the facts the
+# person entered on their prove sheet (job 3a), matched word for word.
+# One fact to a paragraph, first person. A fact the person knows
+# first-hand goes in as their own. A fact that came from somebody else
+# goes in as information and belief, saying who told them and why
+# they believe it (Rule 171 (6)); it can never go in as first-hand.
+#
+# The rules are locked first, from the same stored sources job 4a
+# recorded, read firsthand on 2026-12-25 and NOT CHECKED until a
+# lawyer signs them:
+#
+#   - Rule 171 of the Provincial Court Family Rules (BC Laws, Form
+#     45): the affidavit opens with the person's name, address,
+#     occupation and relationship to the parties; paragraphs and
+#     pages are numbered consecutively; each exhibit has a
+#     certificate signed by the person before whom the affidavit is
+#     sworn; the affidavit states only what the person could say in
+#     evidence at a trial; information and belief is allowed when
+#     the source is given.
+#   - Practice Direction FAM 13 (the court's own PDF, effective
+#     2026-05-06): an affidavit is at most 25 pages including its
+#     exhibits; no USB stick, audio or video files; no intimate
+#     images -- a written description instead, and any that are
+#     filed are sealed.
+#   - Rule 173, cited for the copies part of the hand-in list.
+#
+# Exhibits are lettered in the order the affidavit first mentions
+# them. An exhibit in the package that the affidavit never mentions
+# is flagged, and so is a mention of an exhibit that is not in the
+# package. The package is built with the document tool (job 4 of
+# B25, apccs #600) and read back before it is handed over: the file
+# must match the approved paragraphs, and every quote, date and
+# amount in it must match the locked paper (the prove sheet, the
+# proof items and what the person entered for this package). A
+# change after the read-back closes the package again.
+#
+# The "Ready to hand in?" list checks what code can check and asks
+# the person to tick the rest. The registry has the last word, and
+# the screen says that.
+
+import base64 as _pkg_base64
+import re as _pkg_re
+
+_PKG_FAM13_FULL = {
+    "id": "fam-13",
+    "name": ("Practice Direction FAM 13 — Family Affidavits and "
+             "Documents"),
+    "owner": "Provincial Court of British Columbia",
+    "kind": "COURT",
+    "url": "https://provincialcourt.bc.ca/system/files/FAM-13.pdf",
+    "checked": "2026-12-25",
+    "effective": "2026-05-06",
+    "status": "NOT CHECKED",
+    "note": ("Direction 1: an affidavit is at most 25 pages, "
+             "including its exhibits. Direction 2: no USB stick or "
+             "other electronic storage, including audio or video "
+             "files, unless the court orders otherwise. Intimate "
+             "images are not attached: a written description goes in "
+             "instead, and any that are filed are sealed."),
+    "not_covers": "The whole practice direction; this record is the parts the package uses.",
+}
+
+_PKG_RULE_173 = {
+    "id": "pcfr-173",
+    "name": "Provincial Court Family Rules, Rule 173 (copies)",
+    "owner": "BC Laws (King's Printer, Province of British Columbia)",
+    "kind": "LAW",
+    "url": "https://www.bclaws.gov.bc.ca/civix/document/id/complete/statreg/120_2020",
+    "checked": "2026-12-25",
+    "status": "NOT CHECKED",
+    "note": ("Cited for the copies part of the hand-in list: who "
+             "gets a copy of the package. Its text was located in "
+             "the job 4 research on 2026-12-25; the list below asks "
+             "the person who gets one rather than stating the rule."),
+    "not_covers": "The whole of the rules; this record is Rule 173 only.",
+}
+
+_PKG_PAGE_LIMIT = 25
+_PKG_FACT_SOURCES = ("first-hand", "somebody else")
+_PKG_TICK_KEYS = ("signed_in_front", "copies_enough",
+                  "proof_they_got_it")
+
+_PKG_TABLE = """
+CREATE TABLE IF NOT EXISTS affidavit_packages (
+    package_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id TEXT NOT NULL,
+    sheet_id INTEGER NOT NULL,
+    deponent_json TEXT NOT NULL,
+    facts_json TEXT NOT NULL DEFAULT '[]',
+    exhibits_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    close_reason TEXT,
+    paragraphs_json TEXT,
+    docx_b64 TEXT,
+    docx_sha256 TEXT,
+    affidavit_pages INTEGER,
+    ticks_json TEXT NOT NULL DEFAULT '{}',
+    recipients_json TEXT NOT NULL DEFAULT '[]',
+    created_on TEXT NOT NULL,
+    built_on TEXT
+)
+"""
+
+_PKG_DATE_RES = (
+    _pkg_re.compile(r"\b\d{4}-\d{2}-\d{2}\b"),
+    _pkg_re.compile(r"\b(?:January|February|March|April|May|June|July|"
+                    r"August|September|October|November|December)"
+                    r" \d{1,2}, \d{4}\b"),
+    _pkg_re.compile(r"\b\d{1,2} (?:January|February|March|April|May|"
+                    r"June|July|August|September|October|November|"
+                    r"December) \d{4}\b"),
+)
+_PKG_AMOUNT_RE = _pkg_re.compile(r"\$\s?\d[\d,]*(?:\.\d{2})?\b")
+_PKG_QUOTE_RE = _pkg_re.compile(r'"([^"]+)"')
+
+
+def _pkg_letter(n: int) -> str:
+    """Exhibit letters in mention order: A, B, ..., Z, AA, AB, ..."""
+    out = ""
+    n += 1
+    while n:
+        n, rest = divmod(n - 1, 26)
+        out = chr(ord("A") + rest) + out
+    return out
+
+
+def _pkg_conn(db_path):
+    conn = core.open_uclrcde_db(db_path)
+    conn.executescript(_PKG_TABLE)
+    return conn
+
+
+def _pkg_load(db_path, case_id: str, package_id) -> dict:
+    conn = _pkg_conn(db_path)
+    try:
+        row = conn.execute(
+            "SELECT package_id, case_id, sheet_id, deponent_json,"
+            " facts_json, exhibits_json, status, close_reason,"
+            " paragraphs_json, docx_b64, docx_sha256, affidavit_pages,"
+            " ticks_json, recipients_json, created_on, built_on"
+            " FROM affidavit_packages WHERE package_id = ?",
+            (package_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None or row[1] != case_id:
+        raise ValueError(f"unknown package: {package_id}")
+    return {
+        "package_id": row[0], "case_id": row[1], "sheet_id": row[2],
+        "deponent": _prove_json.loads(row[3]),
+        "facts": _prove_json.loads(row[4]),
+        "exhibits": _prove_json.loads(row[5]),
+        "status": row[6], "close_reason": row[7],
+        "paragraphs": _prove_json.loads(row[8]) if row[8] else None,
+        "docx_b64": row[9], "docx_sha256": row[10],
+        "affidavit_pages": row[11],
+        "ticks": _prove_json.loads(row[12]),
+        "recipients": _prove_json.loads(row[13]),
+        "created_on": row[14], "built_on": row[15]}
+
+
+def _pkg_save(db_path, package: dict) -> None:
+    conn = _pkg_conn(db_path)
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE affidavit_packages SET facts_json = ?,"
+                " exhibits_json = ?, status = ?, close_reason = ?,"
+                " paragraphs_json = ?, docx_b64 = ?, docx_sha256 = ?,"
+                " affidavit_pages = ?, ticks_json = ?,"
+                " recipients_json = ?, built_on = ?"
+                " WHERE package_id = ?",
+                (_prove_json.dumps(package["facts"]),
+                 _prove_json.dumps(package["exhibits"]),
+                 package["status"], package["close_reason"],
+                 _prove_json.dumps(package["paragraphs"])
+                 if package["paragraphs"] is not None else None,
+                 package["docx_b64"], package["docx_sha256"],
+                 package["affidavit_pages"],
+                 _prove_json.dumps(package["ticks"]),
+                 _prove_json.dumps(package["recipients"]),
+                 package["built_on"], package["package_id"]))
+    finally:
+        conn.close()
+
+
+def _pkg_close_if_built(package: dict, reason: str) -> None:
+    """A change after the read-back closes the package again: the
+    built file no longer matches what is recorded, so it is dropped
+    and the package must be built again."""
+    if package["status"] == "BUILT":
+        package["status"] = "CLOSED"
+        package["close_reason"] = reason
+        package["paragraphs"] = None
+        package["docx_b64"] = None
+        package["docx_sha256"] = None
+        package["affidavit_pages"] = None
+        package["built_on"] = None
+
+
+def package_info() -> dict:
+    """The rules the package is built under, locked first: Rule 171
+    and FAM 13 from the stored sources job 4a recorded, and Rule 173
+    for the copies list. Every source is NOT CHECKED: no lawyer has
+    signed any of this."""
+    return {
+        "status": "OK",
+        "sources": {
+            "rule_171": dict(_PROOFCHECK_RULE_171),
+            "fam_13": dict(_PKG_FAM13_FULL),
+            "rule_173": dict(_PKG_RULE_173),
+        },
+        "page_limit": _PKG_PAGE_LIMIT,
+        "page_limit_note": ("FAM 13: an affidavit is at most 25 pages "
+                            "including its exhibits."),
+        "never_line": ("The app never signs, swears, files or sends "
+                       "anything. It builds the package; you swear "
+                       "it in front of a commissioner and hand it in "
+                       "yourself."),
+        "registry_line": "The registry has the last word.",
+        "notice": core.LEGAL_INFORMATION_NOTICE,
+    }
+
+
+def start_package(db_path, case_id: str, sheet_id, deponent: dict, *,
+                  today: str | None = None) -> dict:
+    """Start a package for one prove sheet. The opening of the
+    affidavit follows Rule 171: the person's name, address,
+    occupation and relationship to the parties, all filled in --
+    a blank here is a blank in the affidavit."""
+    _matter_row(db_path, case_id)
+    sheet = _prove_load(db_path, case_id, sheet_id)
+    if not isinstance(deponent, dict):
+        raise ValueError("the affidavit opening must be given")
+    clean = {}
+    for key in ("name", "address", "occupation", "relationship"):
+        value = deponent.get(key, "")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                f"the affidavit opening needs your {key} "
+                "(Rule 171: name, address, occupation and how you "
+                "are connected to the parties)")
+        clean[key] = value.strip()
+    conn = _pkg_conn(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO affidavit_packages (case_id, sheet_id,"
+                " deponent_json, created_on) VALUES (?, ?, ?, ?)",
+                (case_id, sheet["sheet_id"], _prove_json.dumps(clean),
+                 _today(today)))
+        package_id = cursor.lastrowid
+    finally:
+        conn.close()
+    return {"status": "STARTED", "package_id": package_id,
+            "case_id": case_id, "sheet_id": sheet["sheet_id"],
+            "deponent": clean, "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def record_package_fact(db_path, case_id: str, package_id, fact: str,
+                        source: str, source_name: str = "",
+                        belief: str = "", exhibit_item_id=None,
+                        first_hand=None) -> dict:
+    """Put one confirmed fact into the affidavit. The fact must be
+    one the person entered on the prove sheet, word for word: the
+    affidavit is built from the locked paper, not from memory.
+
+    source is "first-hand" (the person's own fact -- what the packet
+    marks STATED BY YOU) or "somebody else". A fact from somebody
+    else goes in as information and belief: it must say who told
+    the person and why the person believes it (Rule 171 (6)), and
+    it can never go in as first-hand."""
+    _matter_row(db_path, case_id)
+    package = _pkg_load(db_path, case_id, package_id)
+    sheet = _prove_load(db_path, case_id, package["sheet_id"])
+    if not isinstance(fact, str) or not fact.strip():
+        raise ValueError("a fact must be non-empty text")
+    fact = fact.strip()
+    if fact not in sheet["facts"]:
+        raise ValueError(
+            "that fact is not in the locked paper: the affidavit is "
+            "built only from the facts you entered on the prove "
+            "sheet, word for word")
+    if source not in _PKG_FACT_SOURCES:
+        raise ValueError(
+            "source must be 'first-hand' or 'somebody else'")
+    if first_hand is True and source == "somebody else":
+        raise ValueError(
+            "a fact that came from somebody else cannot go in as "
+            "first-hand; it goes in as information and belief, with "
+            "who told you and why you believe it")
+    if first_hand is False and source == "first-hand":
+        raise ValueError(
+            "a fact marked first-hand is your own fact; a fact from "
+            "somebody else is marked 'somebody else'")
+    if source == "somebody else":
+        if not isinstance(source_name, str) or not source_name.strip():
+            raise ValueError(
+                "say who told you this fact (Rule 171 (6): "
+                "information and belief must give the source)")
+        if not isinstance(belief, str) or not belief.strip():
+            raise ValueError(
+                "say why you believe it (Rule 171 (6): information "
+                "and belief must give the source and the grounds)")
+    if any(entry["fact"] == fact for entry in package["facts"]):
+        raise ValueError("that fact is already in this package")
+    mention = None
+    if exhibit_item_id is not None:
+        view = proof_items_view(db_path, case_id)
+        known = {item["item_id"] for item in view["items"]}
+        if exhibit_item_id not in known:
+            raise ValueError(
+                f"unknown piece of proof for this case: {exhibit_item_id}")
+        mention = exhibit_item_id
+    package["facts"].append({
+        "fact": fact, "source": source,
+        "source_name": (source_name or "").strip(),
+        "belief": (belief or "").strip(),
+        "exhibit_item_id": mention})
+    _pkg_close_if_built(
+        package, "a fact was added after the package was built")
+    _pkg_save(db_path, package)
+    return {"status": "RECORDED", "package_id": package["package_id"],
+            "facts": package["facts"],
+            "package_status": package["status"],
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def record_package_exhibit(db_path, case_id: str, package_id,
+                           item_id, pages) -> dict:
+    """Add one kept piece of proof (job 4a) as an exhibit of the
+    package, with the number of pages the printed exhibit runs to.
+    The letter is worked out at build time, in the order the
+    affidavit first mentions the exhibits."""
+    _matter_row(db_path, case_id)
+    package = _pkg_load(db_path, case_id, package_id)
+    view = proof_items_view(db_path, case_id)
+    titles = {item["item_id"]: item["title"] for item in view["items"]}
+    if item_id not in titles:
+        raise ValueError(
+            f"unknown piece of proof for this case: {item_id}")
+    if isinstance(pages, bool) or not isinstance(pages, int) or pages < 1:
+        raise ValueError("an exhibit's pages must be a whole number, at least 1")
+    if any(entry["item_id"] == item_id for entry in package["exhibits"]):
+        raise ValueError("that exhibit is already in this package")
+    package["exhibits"].append(
+        {"item_id": item_id, "title": titles[item_id], "pages": pages})
+    _pkg_close_if_built(
+        package, "an exhibit was added after the package was built")
+    _pkg_save(db_path, package)
+    return {"status": "RECORDED", "package_id": package["package_id"],
+            "exhibits": package["exhibits"],
+            "package_status": package["status"],
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def _pkg_letters(package: dict) -> tuple:
+    """Letter the exhibits in the order the affidavit first mentions
+    them. Returns (letters {item_id: letter}, missing, unused):
+    a mention with no exhibit in the package, and an exhibit in the
+    package the affidavit never mentions -- both are flagged."""
+    letters = {}
+    missing = []
+    for entry in package["facts"]:
+        item_id = entry.get("exhibit_item_id")
+        if item_id is None:
+            continue
+        if not any(e["item_id"] == item_id for e in package["exhibits"]):
+            if item_id not in missing:
+                missing.append(item_id)
+        elif item_id not in letters:
+            letters[item_id] = _pkg_letter(len(letters))
+    unused = [e["item_id"] for e in package["exhibits"]
+              if e["item_id"] not in letters]
+    return letters, missing, unused
+
+
+def _pkg_corpus(db_path, package: dict) -> str:
+    """The locked paper the package is read back against: the prove
+    sheet's section and facts, the case's kept proof items, and what
+    the person entered for this package itself."""
+    sheet = _prove_load(db_path, package["case_id"], package["sheet_id"])
+    parts = [sheet["section_text"], sheet["order_wanted"]]
+    parts.extend(sheet["facts"])
+    view = proof_items_view(db_path, package["case_id"])
+    for item in view["items"]:
+        parts.append(item["title"])
+        parts.extend(str(v) for v in item["answers"].values()
+                     if isinstance(v, str))
+    deponent = package["deponent"]
+    parts.extend(deponent.values())
+    for entry in package["facts"]:
+        parts.append(entry["fact"])
+        parts.append(entry.get("source_name", ""))
+        parts.append(entry.get("belief", ""))
+    for entry in package["exhibits"]:
+        parts.append(entry["title"])
+    return "\n".join(parts)
+
+
+def _pkg_text_problems(texts: list, corpus: str) -> list:
+    """Every quote, date and amount in the package must match the
+    locked paper. Anything found in the package that is not in the
+    paper is a problem, named one by one."""
+    problems = []
+    folded = corpus.casefold()
+    for text in texts:
+        for pattern in _PKG_DATE_RES:
+            for found in pattern.findall(text):
+                if found.casefold() not in folded:
+                    problems.append(
+                        {"check": "date not in the locked paper",
+                         "detail": found})
+        for found in _PKG_AMOUNT_RE.findall(text):
+            if found.casefold() not in folded:
+                problems.append(
+                    {"check": "amount not in the locked paper",
+                     "detail": found})
+        for found in _PKG_QUOTE_RE.findall(text):
+            if found.casefold() not in folded:
+                problems.append(
+                    {"check": "quote not in the locked paper",
+                     "detail": found})
+    return problems
+
+
+def verify_package_bytes(data: bytes, paragraphs: list,
+                         corpus: str) -> dict:
+    """The read-back: the built file, reopened, must match the
+    approved paragraphs, and every quote, date and amount in it
+    must match the locked paper."""
+    import uclrcde_document as document
+    checked = document.verify_docx(data, paragraphs)
+    if checked["status"] != "MATCH":
+        return {"status": "DIFFERENT",
+                "problems": [{"check": "file read back differently",
+                              "detail": "the file does not match the "
+                                        "approved paragraphs"}]}
+    texts = [p["text"] for p in paragraphs]
+    problems = _pkg_text_problems(texts, corpus)
+    if problems:
+        return {"status": "DIFFERENT", "problems": problems}
+    return {"status": "MATCH", "problems": []}
+
+
+def _pkg_paragraphs(package: dict, letters: dict) -> tuple:
+    """Compose the package: front index, the affidavit (opening,
+    then one numbered paragraph per fact), then the exhibit
+    certificates. Returns (paragraphs, page_ranges, total_pages)."""
+    deponent = package["deponent"]
+    affidavit_pages = package["affidavit_pages"]
+    ranges = []
+    start = affidavit_pages + 1
+    by_letter = sorted(
+        ((letters[e["item_id"]], e) for e in package["exhibits"]
+         if e["item_id"] in letters),
+        key=lambda pair: pair[0])
+    for letter, entry in by_letter:
+        end = start + entry["pages"] - 1
+        ranges.append({"letter": letter, "item_id": entry["item_id"],
+                       "title": entry["title"], "pages": entry["pages"],
+                       "page_start": start, "page_end": end})
+        start = end + 1
+    total = affidavit_pages + sum(e["pages"] for e in package["exhibits"])
+    paragraphs = [
+        {"kind": "TITLE", "text": "Affidavit package — index"},
+        {"kind": "PLAIN",
+         "text": (f"The affidavit of {deponent['name']}: pages 1 to "
+                  f"{affidavit_pages}.")},
+    ]
+    for entry in ranges:
+        paragraphs.append(
+            {"kind": "PLAIN",
+             "text": (f"Exhibit {entry['letter']} — {entry['title']}: "
+                      f"pages {entry['page_start']} to "
+                      f"{entry['page_end']}.")})
+    paragraphs.append(
+        {"kind": "PLAIN",
+         "text": f"The whole package is {total} pages."})
+    paragraphs.append({"kind": "HEADING", "text": "Affidavit"})
+    paragraphs.append(
+        {"kind": "PLAIN",
+         "text": (f"I, {deponent['name']}, of {deponent['address']}, "
+                  f"{deponent['occupation']}, the "
+                  f"{deponent['relationship']} in this matter, say "
+                  "as follows:")})
+    for entry in package["facts"]:
+        if entry["source"] == "somebody else":
+            text = (f"I am told by {entry['source_name']}, and I "
+                    f"believe it for this reason: {entry['belief']}. "
+                    f"What I am told is this: {entry['fact']}")
+        else:
+            text = entry["fact"]
+        item_id = entry.get("exhibit_item_id")
+        if item_id is not None and item_id in letters:
+            text += (f" This is shown in Exhibit "
+                     f"{letters[item_id]}.")
+        paragraphs.append({"kind": "NUMBERED", "text": text})
+    if ranges:
+        paragraphs.append(
+            {"kind": "HEADING", "text": "Exhibit certificates"})
+        for entry in ranges:
+            paragraphs.append(
+                {"kind": "PLAIN",
+                 "text": (f"This is Exhibit {entry['letter']} "
+                          f"referred to in the affidavit of "
+                          f"{deponent['name']}, sworn (or affirmed) "
+                          "before me at ____________, British "
+                          "Columbia, on ____________.")})
+            paragraphs.append(
+                {"kind": "PLAIN",
+                 "text": ("__________________________________  "
+                          "A Commissioner for taking Affidavits in "
+                          "British Columbia")})
+    paragraphs.append(
+        {"kind": "PLAIN",
+         "text": ("This package was built by the app from the facts "
+                  "and papers you recorded. The app never signs, "
+                  "swears, files or sends anything.")})
+    paragraphs.append(
+        {"kind": "PLAIN", "text": core.LEGAL_INFORMATION_NOTICE})
+    return paragraphs, ranges, total
+
+
+def build_package(db_path, case_id: str, package_id, affidavit_pages,
+                  *, today: str | None = None) -> dict:
+    """Build the package with the document tool and read it back
+    before it is handed over. The file is stored only when the
+    read-back matches: the file against the approved paragraphs,
+    and every quote, date and amount against the locked paper."""
+    import uclrcde_document as document
+    _matter_row(db_path, case_id)
+    package = _pkg_load(db_path, case_id, package_id)
+    if not package["facts"]:
+        raise ValueError(
+            "the affidavit has no facts yet; add the facts first")
+    if (isinstance(affidavit_pages, bool)
+            or not isinstance(affidavit_pages, int)
+            or affidavit_pages < 1):
+        raise ValueError(
+            "the affidavit's pages must be a whole number, at least 1: "
+            "count the printed pages of the affidavit, with this index")
+    package["affidavit_pages"] = affidavit_pages
+    letters, missing, unused = _pkg_letters(package)
+    paragraphs, ranges, total = _pkg_paragraphs(package, letters)
+    data = document.build_docx(paragraphs)
+    corpus = _pkg_corpus(db_path, package)
+    checked = verify_package_bytes(data, paragraphs, corpus)
+    if checked["status"] != "MATCH":
+        listing = "; ".join(
+            f"{p['check']}: {p['detail']}" for p in checked["problems"])
+        raise ValueError(
+            f"PACKAGE_READBACK_MISMATCH: the package read back "
+            f"differently from the locked paper; no file. {listing}")
+    package["paragraphs"] = paragraphs
+    package["docx_b64"] = _pkg_base64.b64encode(data).decode("ascii")
+    package["docx_sha256"] = _prove_hashlib.sha256(data).hexdigest()
+    package["status"] = "BUILT"
+    package["close_reason"] = None
+    package["built_on"] = _today(today)
+    _pkg_save(db_path, package)
+    flags = []
+    if missing:
+        flags.append(
+            {"code": "MENTION_WITHOUT_EXHIBIT",
+             "text": ("The affidavit mentions a piece of proof that "
+                      "is not an exhibit in this package: item(s) "
+                      + ", ".join(str(i) for i in missing) + ".")})
+    if unused:
+        flags.append(
+            {"code": "EXHIBIT_NOT_MENTIONED",
+             "text": ("An exhibit in this package is never mentioned "
+                      "in the affidavit: item(s) "
+                      + ", ".join(str(i) for i in unused) + ".")})
+    if total > _PKG_PAGE_LIMIT:
+        flags.append(
+            {"code": "OVER_PAGE_LIMIT",
+             "text": (f"The package is {total} pages. FAM 13: an "
+                      f"affidavit is at most {_PKG_PAGE_LIMIT} pages "
+                      "including its exhibits.")})
+    return {"status": "BUILT", "package_id": package["package_id"],
+            "letters": {str(k): v for k, v in letters.items()},
+            "page_ranges": ranges, "total_pages": total,
+            "page_limit": _PKG_PAGE_LIMIT,
+            "over_page_limit": total > _PKG_PAGE_LIMIT,
+            "flags": flags, "readback": checked["status"],
+            "docx_sha256": package["docx_sha256"],
+            "registry_line": "The registry has the last word.",
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def _pkg_reverify(db_path, package: dict) -> None:
+    """Re-check a built package against its stored file. If the
+    file no longer matches what was approved and read back, the
+    package is closed again."""
+    if package["status"] != "BUILT" or not package["docx_b64"]:
+        return
+    try:
+        data = _pkg_base64.b64decode(package["docx_b64"])
+        digest_ok = (_prove_hashlib.sha256(data).hexdigest()
+                     == package["docx_sha256"])
+    except Exception:
+        digest_ok = False
+    if not digest_ok:
+        _pkg_close_if_built(
+            package, "the built file changed after the read-back")
+        _pkg_save(db_path, package)
+        return
+    corpus = _pkg_corpus(db_path, package)
+    checked = verify_package_bytes(data, package["paragraphs"], corpus)
+    if checked["status"] != "MATCH":
+        _pkg_close_if_built(
+            package, "the built file no longer matches the locked paper")
+        _pkg_save(db_path, package)
+
+
+def package_view(db_path, case_id: str, package_id) -> dict:
+    """The whole package as it stands: the opening, the facts with
+    their sources, the exhibits with their letters and pages, the
+    flags, and whether the built file still matches its read-back."""
+    _matter_row(db_path, case_id)
+    package = _pkg_load(db_path, case_id, package_id)
+    _pkg_reverify(db_path, package)
+    package = _pkg_load(db_path, case_id, package_id)
+    letters, missing, unused = _pkg_letters(package)
+    ranges = []
+    total = None
+    if package["affidavit_pages"]:
+        _, ranges, total = _pkg_paragraphs(package, letters)
+    return {"status": package["status"],
+            "package_id": package["package_id"],
+            "case_id": case_id, "sheet_id": package["sheet_id"],
+            "deponent": package["deponent"],
+            "facts": package["facts"],
+            "exhibits": package["exhibits"],
+            "letters": {str(k): v for k, v in letters.items()},
+            "mentions_without_exhibit": missing,
+            "exhibits_not_mentioned": unused,
+            "page_ranges": ranges, "total_pages": total,
+            "page_limit": _PKG_PAGE_LIMIT,
+            "docx_sha256": package["docx_sha256"],
+            "close_reason": package["close_reason"],
+            "paragraphs": package["paragraphs"],
+            "registry_line": "The registry has the last word.",
+            "never_line": package_info()["never_line"],
+            "notice": core.LEGAL_INFORMATION_NOTICE}
+
+
+def package_checklist(db_path, case_id: str, package_id, ticks=None,
+                      recipients=None) -> dict:
+    """"Ready to hand in?" One list for the whole package. Code
+    checks what it can: every blank filled, every page there, the
+    exhibits matching the affidavit, the page limit, the read-back.
+    The rest the person ticks: signed in front of the right person,
+    enough copies, proof they got it. The registry has the last
+    word."""
+    _matter_row(db_path, case_id)
+    package = _pkg_load(db_path, case_id, package_id)
+    if ticks is not None:
+        if not isinstance(ticks, dict):
+            raise ValueError("ticks must be the list of what you have done")
+        for key, value in ticks.items():
+            if key not in _PKG_TICK_KEYS:
+                raise ValueError(f"unknown item to tick: {key}")
+            if not isinstance(value, bool):
+                raise ValueError(f"the tick for {key} must be true or false")
+        package["ticks"].update(ticks)
+    if recipients is not None:
+        if (not isinstance(recipients, list)
+                or any(not isinstance(r, str) or not r.strip()
+                       for r in recipients)):
+            raise ValueError(
+                "who gets a copy must be a list of names or roles")
+        package["recipients"] = [r.strip() for r in recipients]
+    if ticks is not None or recipients is not None:
+        _pkg_save(db_path, package)
+    _pkg_reverify(db_path, package)
+    package = _pkg_load(db_path, case_id, package_id)
+    letters, missing, unused = _pkg_letters(package)
+    deponent_ok = all(
+        (package["deponent"].get(k) or "").strip()
+        for k in ("name", "address", "occupation", "relationship"))
+    facts_ok = bool(package["facts"]) and all(
+        e["source"] == "first-hand"
+        or ((e.get("source_name") or "").strip()
+            and (e.get("belief") or "").strip())
+        for e in package["facts"])
+    pages_ok = bool(package["affidavit_pages"]) and all(
+        e["pages"] >= 1 for e in package["exhibits"])
+    total = None
+    if package["affidavit_pages"]:
+        total = (package["affidavit_pages"]
+                 + sum(e["pages"] for e in package["exhibits"]))
+    items = [
+        {"key": "blanks_filled", "checked_by": "code",
+         "label": "Every blank filled: the affidavit opening and "
+                  "every fact's source",
+         "ok": bool(deponent_ok and facts_ok)},
+        {"key": "pages_all_there", "checked_by": "code",
+         "label": "Every page there: the affidavit's pages counted "
+                  "and every exhibit's pages counted",
+         "ok": bool(pages_ok)},
+        {"key": "exhibits_match", "checked_by": "code",
+         "label": "Every exhibit mentioned in the affidavit, and "
+                  "every mention has its exhibit",
+         "ok": not missing and not unused},
+        {"key": "page_limit", "checked_by": "code",
+         "label": f"At most {_PKG_PAGE_LIMIT} pages in the whole "
+                  "package, exhibits included (FAM 13)",
+         "ok": total is not None and total <= _PKG_PAGE_LIMIT},
+        {"key": "readback_ok", "checked_by": "code",
+         "label": "The built file read back and matches the locked "
+                  "paper",
+         "ok": package["status"] == "BUILT"},
+        {"key": "signed_in_front", "checked_by": "you",
+         "label": "Signed in front of the right person (a "
+                  "commissioner for taking affidavits)",
+         "ok": bool(package["ticks"].get("signed_in_front"))},
+        {"key": "who_gets_one", "checked_by": "code",
+         "label": "Who gets a copy is written down (Rule 173)",
+         "ok": bool(package["recipients"])},
+        {"key": "copies_enough", "checked_by": "you",
+         "label": "Enough copies made for everyone on the list, "
+                  "and one for you",
+         "ok": bool(package["ticks"].get("copies_enough"))},
+        {"key": "proof_they_got_it", "checked_by": "you",
+         "label": "Proof that they got it (how and when each copy "
+                  "was delivered)",
+         "ok": bool(package["ticks"].get("proof_they_got_it"))},
+    ]
+    return {"status": "OK", "package_id": package["package_id"],
+            "package_status": package["status"],
+            "items": items,
+            "ready": all(item["ok"] for item in items),
+            "total_pages": total, "page_limit": _PKG_PAGE_LIMIT,
+            "recipients": package["recipients"],
+            "registry_line": "The registry has the last word.",
+            "never_line": package_info()["never_line"],
+            "notice": core.LEGAL_INFORMATION_NOTICE}

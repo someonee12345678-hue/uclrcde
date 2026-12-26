@@ -2672,3 +2672,53 @@ def _workspace(config: dict, data: dict) -> dict:
         return home.proof_items_view(db, data["case_id"])
     return home.record_proof_item(db, data["case_id"], data["title"],
                                   data["kind"], data.get("answers") or {})
+
+
+# ---------------------------------------------------------------- B26 job 4b: the package (apccs #609)
+# Existing bytes above are unchanged. New ops: package_info (the
+# locked rules the package is built under), package_start (the
+# affidavit opening, Rule 171), package_fact (one confirmed fact,
+# first-hand or information-and-belief), package_exhibit (one kept
+# piece of proof as an exhibit, with its pages), package_build
+# (build with the document tool and read back), package_view and
+# package_checklist (the "Ready to hand in?" list). Every other op
+# goes to the previous layer unchanged.
+
+_B26J4B_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B26 job 4b layer: package ops; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op not in ("package_info", "package_start", "package_fact",
+                  "package_exhibit", "package_build", "package_view",
+                  "package_checklist"):
+        return _B26J4B_PREV_WORKSPACE(config, data)
+    import uclrcde_home as home
+
+    db = config["db_path"]
+    if op == "package_info":
+        return home.package_info()
+    if op == "package_start":
+        return home.start_package(db, data["case_id"], data["sheet_id"],
+                                  data["deponent"])
+    package_id = data["package_id"]
+    if op == "package_fact":
+        return home.record_package_fact(
+            db, data["case_id"], package_id, data["fact"], data["source"],
+            source_name=data.get("source_name", ""),
+            belief=data.get("belief", ""),
+            exhibit_item_id=data.get("exhibit_item_id"),
+            first_hand=data.get("first_hand"))
+    if op == "package_exhibit":
+        return home.record_package_exhibit(
+            db, data["case_id"], package_id, data["item_id"],
+            data["pages"])
+    if op == "package_build":
+        return home.build_package(db, data["case_id"], package_id,
+                                  data["affidavit_pages"])
+    if op == "package_view":
+        return home.package_view(db, data["case_id"], package_id)
+    return home.package_checklist(db, data["case_id"], package_id,
+                                  ticks=data.get("ticks"),
+                                  recipients=data.get("recipients"))
