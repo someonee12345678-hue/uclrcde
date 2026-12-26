@@ -2825,3 +2825,65 @@ def _workspace(config: dict, data: dict) -> dict:
                                 at=data.get("today"))
     return drive.restore_drive(data["drive_dir"], data["passphrase"],
                                data["target_db"], at=data.get("today"))
+# ---------------------------------------------------------------- B26 job 7: say what it is (apccs #612)
+# Existing bytes above are unchanged. New ops: say_lawyer (the "When do
+# I need a lawyer?" list), say_ai_court (using AI in court, shown before
+# anything is printed), say_trust (the four trust checks on a stored
+# library entry), say_feedback (the feedback preview: names and numbers
+# taken out first, exactly what will be sent, nothing sent),
+# say_translation (a translation marked DRAFT with the English beside
+# it) and say_screens (the screen-reader walk and the AI-label check
+# over the real page). Two wraps: gate_check results carry the honest
+# checker line when a checker program objects, and the generated lesson
+# page gets the AI label appended, since it is built by a function and
+# cannot carry it in the static page. Every other op goes to the
+# previous layer unchanged.
+
+_B26J7_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B26 job 7 layer: say-what-it-is ops and wraps; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op == "gate_check":
+        import uclrcde_say as say
+
+        return say.annotate_gate(_B26J7_PREV_WORKSPACE(config, data))
+    if op == "teacher_page":
+        import uclrcde_say as say
+
+        result = _B26J7_PREV_WORKSPACE(config, data)
+        if isinstance(result, dict) and isinstance(result.get("html"), str):
+            result = {**result, "html": result["html"]
+                      + f'<p class="ai-label">{say.AI_LABEL}</p>'}
+        return result
+    if op not in ("say_lawyer", "say_ai_court", "say_trust", "say_feedback",
+                  "say_translation", "say_screens"):
+        return _B26J7_PREV_WORKSPACE(config, data)
+    import uclrcde_say as say
+
+    if op == "say_lawyer":
+        return say.lawyer_list()
+    if op == "say_ai_court":
+        return say.ai_in_court()
+    if op == "say_trust":
+        import uclrcde_library_data as library_data
+
+        entries = {entry["id"]: entry for entry in library_data.LIBRARY_SEED}
+        entry = entries.get(data["entry_id"])
+        if entry is None:
+            raise ValueError(f"SY_NO_ENTRY: no library entry is stored with id {data['entry_id']!r}")
+        return say.trust_checks(entry)
+    if op == "say_feedback":
+        names = [line.strip() for line in str(data.get("names", "")).splitlines() if line.strip()]
+        terms = [line.strip() for line in str(data.get("terms", "")).splitlines() if line.strip()]
+        return say.feedback_preview(data["text"], names, terms)
+    if op == "say_translation":
+        return say.translation_view(data["english"], data["translated"],
+                                    data["language"])
+    from pathlib import Path
+
+    page = Path(config["ui_dir"]) / "app2.html"
+    html = page.read_text(encoding="utf-8")
+    return {"labels": say.check_labels(html),
+            "walk": say.screen_reader_walk(html)}

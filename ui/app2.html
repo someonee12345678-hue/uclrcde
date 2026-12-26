@@ -20,6 +20,7 @@
 <section id="Collect">
 <h1>Collect</h1>
 <div id="askbox">
+<p class="ai-label">This is AI. It is not a second opinion, and it is not a qualified one.</p>
 <h2>Ask in your own words</h2>
 <p>Type your question the way you would say it. The app turns your words into the law's words and shows the rule in its own words. A match is shown as not checked until a person certifies it.</p>
 <label for="home-q">Your question</label><input id="home-q" maxlength="300" autocomplete="off">
@@ -94,6 +95,7 @@
 <pre id="prove-print"></pre>
 </div>
 <div id="answerbox">
+<p class="ai-label">This is AI. It is not a second opinion, and it is not a qualified one.</p>
 <h2>Answer their paper, one point at a time</h2>
 <p>Their paragraph goes at the top, one at a time. First write the other side's best answer — the app asks for it first. Then say whether you agree, disagree, don't know, or agree with part of it; which line from "What do I have to prove?" it touches; your answer; and your proof. "They say one thing and a paper says another" is written down as two facts with two sources — never as "they lied". Their claims about the law are checked against the locked text only: found and the same, found and different, or not found.</p>
 <label for="answer-title">Whose paper is this?</label><input id="answer-title" maxlength="200" autocomplete="off">
@@ -167,6 +169,7 @@
 <pre id="package-checklist"></pre>
 </div>
 <div id="prepbox">
+<p class="ai-label">This is AI. It is not a second opinion, and it is not a qualified one.</p>
 <h2>Be ready for anything that could happen</h2>
 <p>Preparation cards for before the hearing, in the room, and after. This is not a live helper: nothing here is for use in a courtroom. What goes into the room is paper — the print below. The top of every card says: <strong>This may never happen.</strong> Every card stays NOT CHECKED until a lawyer signs it.</p>
 <div id="prep-sources"></div>
@@ -179,6 +182,8 @@
 <label for="prep-answer">Your answer (written, or spoken and typed in)</label><textarea id="prep-answer" rows="4"></textarea>
 <button id="prep-practice-go">Check my answer against my facts</button>
 <pre id="prep-practice-result"></pre>
+<h3>Using AI in court — read this before anything is printed</h3>
+<p>Lawyers and litigants must disclose the extent of their use of AI when asked by the judge or judicial justice. The court suggests saying so anyway. A line you can use: “I used an AI program to help me prepare. I checked its work against the court's own rules and the papers in my case.” (Provincial Court of British Columbia, “Courtroom procedures, conduct and customs”, checked 2026-12-26.)</p>
 <h3>The print for the room</h3>
 <p>Page 1: the order you want, three to five points, where each paper is, your own words for the cards you picked, and the best point on the other side. Page 2: the court's own rules for the room.</p>
 <label for="prep-order-wanted">The order I am asking for</label><textarea id="prep-order-wanted" rows="2"></textarea>
@@ -217,6 +222,27 @@
 <label for="drive-target">New workspace file to bring everything back into</label><input id="drive-target" maxlength="400" autocomplete="off">
 <button id="drive-restore-go">Bring everything back</button>
 <pre id="drive-restore-result"></pre>
+<div id="saybox">
+<h2>Say what it is</h2>
+<p class="ai-label">This is AI. It is not a second opinion, and it is not a qualified one.</p>
+<p>When a checker program objects, this app says “Another AI program disagrees.” It never says a person reviewed or approved the work.</p>
+<h3>When do I need a lawyer?</h3>
+<button id="say-lawyer-go">Show the list</button>
+<div id="say-lawyer"></div>
+<h3>Can I trust this website?</h3>
+<p>Four checks: is it about BC, who wrote it, are they qualified, and what is its date. Pick a library entry to run them on what is stored about it.</p>
+<label for="say-trust-id">Library entry id</label><input id="say-trust-id" maxlength="100" autocomplete="off">
+<button id="say-trust-go">Run the four checks</button>
+<pre id="say-trust"></pre>
+<h3>Feedback</h3>
+<p>Names and numbers are taken out first, and you see exactly what will be sent. Nothing is sent until you say so — this button only shows the preview.</p>
+<label for="say-feedback">Your feedback</label><textarea id="say-feedback" rows="4" maxlength="4000"></textarea>
+<label for="say-feedback-names">Names to take out (one per line)</label><textarea id="say-feedback-names" rows="2" maxlength="1000"></textarea>
+<label for="say-feedback-terms">Numbers to take out, like a court file number (one per line)</label><textarea id="say-feedback-terms" rows="2" maxlength="1000"></textarea>
+<button id="say-feedback-go">Show me exactly what will be sent</button>
+<pre id="say-feedback-preview"></pre>
+<h3>Translation</h3>
+<p>A translation is always a DRAFT, with the English beside it. The English is what counts. No translated text goes into a document for the court without a person who speaks both languages checking it.</p>
 </div>
 <form id="newcase">
 <h2>Start a practice case</h2>
