@@ -138,6 +138,34 @@
 <button id="proof-record-go">Keep the answers and show the flags</button>
 <div id="proof-items"></div>
 </div>
+<div id="packagebox">
+<h2>The package: affidavit, exhibits and page numbers</h2>
+<p>One finished package from the facts on your prove sheet: the affidavit (one fact to a paragraph, first person), the exhibits lettered in the order the affidavit mentions them, page numbers through the whole package, and one "Ready to hand in?" list. The app never signs, swears, files or sends anything. The registry has the last word.</p>
+<div id="package-sources"></div>
+<label for="package-name">Your full name (as it goes on the affidavit)</label><input id="package-name" maxlength="200" autocomplete="off">
+<label for="package-address">Your address</label><input id="package-address" maxlength="300" autocomplete="off">
+<label for="package-occupation">Your occupation</label><input id="package-occupation" maxlength="200" autocomplete="off">
+<label for="package-relationship">How are you connected to the parties? (for example: the applicant)</label><input id="package-relationship" maxlength="200" autocomplete="off">
+<button id="package-start-go">Start the package (uses the prove sheet above)</button>
+<label for="package-fact">A fact from your prove sheet, word for word</label><input id="package-fact" maxlength="600" autocomplete="off">
+<label for="package-fact-source">Whose fact is it?</label><select id="package-fact-source"><option value="first-hand">my own fact — I know it first-hand</option><option value="somebody else">somebody else told me</option></select>
+<label for="package-source-name">If somebody else: who told you?</label><input id="package-source-name" maxlength="200" autocomplete="off">
+<label for="package-belief">And why do you believe it?</label><input id="package-belief" maxlength="400" autocomplete="off">
+<label for="package-fact-exhibit">Does this fact point to a piece of proof above? (its number in "Does this count?", blank for none)</label><input id="package-fact-exhibit" maxlength="10" autocomplete="off">
+<button id="package-fact-go">Add the fact to the affidavit</button>
+<label for="package-exhibit-item">Exhibit: the number of a piece of proof above</label><input id="package-exhibit-item" maxlength="10" autocomplete="off">
+<label for="package-exhibit-pages">How many pages is the printed exhibit?</label><input id="package-exhibit-pages" maxlength="4" autocomplete="off">
+<button id="package-exhibit-go">Add the exhibit to the package</button>
+<label for="package-affidavit-pages">Pages in the printed affidavit, counting this index</label><input id="package-affidavit-pages" maxlength="4" autocomplete="off">
+<button id="package-build-go">Build the package and read it back</button>
+<div id="package-view"></div>
+<label for="package-recipients">Who gets a copy? (one per line)</label><textarea id="package-recipients" rows="3"></textarea>
+<label><input type="checkbox" id="package-tick-signed"> I signed it in front of a commissioner for taking affidavits</label>
+<label><input type="checkbox" id="package-tick-copies"> I made enough copies for everyone on the list, and one for me</label>
+<label><input type="checkbox" id="package-tick-proof"> I have proof that they got it (how and when each copy was delivered)</label>
+<button id="package-checklist-go">Check the "Ready to hand in?" list</button>
+<pre id="package-checklist"></pre>
+</div>
 <form id="newcase">
 <h2>Start a practice case</h2>
 <p>Practice mode: use made-up details only. The matter ID is made for you; you never type one.</p>
