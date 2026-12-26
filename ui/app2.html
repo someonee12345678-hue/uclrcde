@@ -166,6 +166,43 @@
 <button id="package-checklist-go">Check the "Ready to hand in?" list</button>
 <pre id="package-checklist"></pre>
 </div>
+<div id="prepbox">
+<h2>Be ready for anything that could happen</h2>
+<p>Preparation cards for before the hearing, in the room, and after. This is not a live helper: nothing here is for use in a courtroom. What goes into the room is paper — the print below. The top of every card says: <strong>This may never happen.</strong> Every card stays NOT CHECKED until a lawyer signs it.</p>
+<div id="prep-sources"></div>
+<label><input type="checkbox" id="prep-fit-only"> Show me only what fits my case (the rest is hidden, never deleted)</label>
+<button id="prep-load-go">Show the preparation cards</button>
+<div id="prep-cards"></div>
+<h3>Practise</h3>
+<p>One fair, hard question at a time. The answer is checked against your confirmed facts and what does not match is named. Your answer is never kept, and no mark is given.</p>
+<label for="prep-question">A question a judge might ask</label><select id="prep-question"></select>
+<label for="prep-answer">Your answer (written, or spoken and typed in)</label><textarea id="prep-answer" rows="4"></textarea>
+<button id="prep-practice-go">Check my answer against my facts</button>
+<pre id="prep-practice-result"></pre>
+<h3>The print for the room</h3>
+<p>Page 1: the order you want, three to five points, where each paper is, your own words for the cards you picked, and the best point on the other side. Page 2: the court's own rules for the room.</p>
+<label for="prep-order-wanted">The order I am asking for</label><textarea id="prep-order-wanted" rows="2"></textarea>
+<label for="prep-points">My points (one per line, three to five)</label><textarea id="prep-points" rows="5"></textarea>
+<label for="prep-papers">Where each paper is (one per line)</label><textarea id="prep-papers" rows="4"></textarea>
+<label for="prep-other-best">The best point on the other side</label><textarea id="prep-other-best" rows="2"></textarea>
+<button id="prep-print-go">Build the two pages</button>
+<pre id="prep-print-page1"></pre>
+<pre id="prep-print-page2"></pre>
+<h3>After: notes and the order</h3>
+<label for="prep-note-words">What was said (the exact words, or from memory)</label><textarea id="prep-note-words" rows="3"></textarea>
+<label for="prep-note-saidby">Who said it</label><input id="prep-note-saidby" maxlength="200" autocomplete="off">
+<label for="prep-note-decided">What was decided</label><textarea id="prep-note-decided" rows="2"></textarea>
+<label><input type="checkbox" id="prep-note-memory"> Those words are from memory, not exact</label>
+<button id="prep-note-go">Keep this note</button>
+<label for="prep-order-says">The order: what it says</label><textarea id="prep-order-says" rows="3"></textarea>
+<label for="prep-order-from">From when it runs</label><input id="prep-order-from" maxlength="200" autocomplete="off">
+<label for="prep-order-dates">Each date in the order, and where the date comes from (one per line: date | where it comes from)</label><textarea id="prep-order-dates" rows="3"></textarea>
+<button id="prep-order-go">Keep the order note</button>
+<button id="prep-after-go">Show my after notes</button>
+<pre id="prep-after-view"></pre>
+<h3>Words to know before the day</h3>
+<div id="prep-words"></div>
+</div>
 <form id="newcase">
 <h2>Start a practice case</h2>
 <p>Practice mode: use made-up details only. The matter ID is made for you; you never type one.</p>
