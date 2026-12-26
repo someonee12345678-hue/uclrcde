@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Legal workspace — on your own device</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1em; max-width: 44em; }
+  button, input { font-size: 1em; min-height: 48px; }
+  #progress { white-space: pre-wrap; }
+  .saved { color: #333; }
+</style>
+</head>
+<body>
+<h1>Legal workspace</h1>
+<p id="madeup"><strong>Made-up cases only, for now.</strong> Do not put a real case in yet.</p>
+<p>Everything on this page runs on your own phone or computer. Nothing is sent anywhere. There is no server and nothing to install.</p>
+<p class="saved">Engine version: <span id="version">…</span></p>
+<p class="saved" id="saved">Your case was last saved: never yet, on this device.</p>
+<div id="iphone" hidden>
+  <h2>On an iPhone, do this first</h2>
+  <p>Safari erases a site's storage after seven days without a visit, unless the page is on your Home Screen. To keep your case safe:</p>
+  <ol>
+    <li>Tap the Share button (the square with an arrow pointing up).</li>
+    <li>Tap “Add to Home Screen”.</li>
+    <li>Open the page from that new icon from now on.</li>
+  </ol>
+</div>
+<button id="start">Start the engine</button>
+<pre id="progress" role="status"></pre>
+<h2>Search your papers</h2>
+<label for="q">Words to look for</label>
+<input id="q" autocomplete="off">
+<button id="search" disabled>Search</button>
+<pre id="found"></pre>
+<h2>Your case file</h2>
+<p>One file holds the whole case, locked with a passphrase only you know, using this browser's own encryption. Save it after every working session — it is your backup, and it moves your case to a new phone or computer. No passphrase, no way back.</p>
+<label for="pass">Passphrase for the case file</label>
+<input id="pass" type="password" autocomplete="off">
+<button id="save" disabled>Save my case file</button>
+<label for="open">Open a saved case file</label>
+<input id="open" type="file">
+<pre id="caseout" role="status"></pre>
+<button id="delete">Delete my case from this device</button>
+<h2>Reminders</h2>
+<p>This page cannot send reminders by itself. Put the next date in your own calendar instead:</p>
+<button id="ics" disabled>Add the next date to my calendar (.ics)</button>
+<script src="casefile.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
