@@ -1422,6 +1422,25 @@
   };
   on(el("prep-after-go"), loadPrepAfter);
   loadPrepInfo();
+  // B26 job 6 (apccs #611): one drive that brings everything back.
+  el("drive-status-go").addEventListener("click", async () => {
+    const view = await workspace("drive_status", {drive_dir: el("drive-dir").value});
+    el("drive-status").textContent = (view.lines || []).join("\n");
+  });
+  el("drive-make-go").addEventListener("click", async () => {
+    const made = await workspace("drive_make", {drive_dir: el("drive-dir").value, passphrase: el("drive-words").value});
+    el("drive-words").value = "";
+    el("drive-make-result").textContent = made.status + ": " + (made.cases || []).length + " case(s), " + made.files + " sealed file(s), " + made.total_bytes + " bytes. Now check: is my drive ready?";
+  });
+  el("drive-restore-go").addEventListener("click", async () => {
+    const back = await workspace("drive_restore", {drive_dir: el("drive-dir").value, passphrase: el("drive-words").value, target_db: el("drive-target").value});
+    el("drive-words").value = "";
+    const out = [back.status + ": brought back " + (back.restored || []).join(", ") + "."];
+    if ((back.damaged || []).length) out.push("Damaged, not brought back: " + back.damaged.join(", ") + ".");
+    for (const problem of back.problems || []) out.push(problem);
+    out.push("Still needs the internet or a new sign-in: " + (back.needs_internet || []).join("; ") + ".");
+    el("drive-restore-result").textContent = out.join("\n");
+  });
   loadPackageInfo();
   loadProveOrder();
   loadHomeLists();
