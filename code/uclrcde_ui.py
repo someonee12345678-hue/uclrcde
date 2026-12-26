@@ -2502,3 +2502,45 @@ def _workspace(config: dict, data: dict) -> dict:
     if op == "home_unanswered":
         return home.unanswered_questions(config["db_path"], data["case_id"])
     return home.feedback_payload(config["db_path"], data["case_id"])
+
+
+# ---------------------------------------------------------------- B26 job 2b: the rest of the home page (apccs #607)
+# Existing bytes above are unchanged. New ops: home_overview (you are
+# here), home_cases, home_close, home_reopen, home_restart (the one
+# file that restarts the case), home_chat_check (the chat-length
+# warning and the fresh packet), home_branch_start, home_branch_finish
+# and home_findings (research branches). Every other op goes to the
+# previous layer unchanged.
+
+_B26J2B_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B26 job 2b layer: the rest of the home page; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op not in ("home_overview", "home_cases", "home_close", "home_reopen",
+                  "home_restart", "home_chat_check", "home_branch_start",
+                  "home_branch_finish", "home_findings"):
+        return _B26J2B_PREV_WORKSPACE(config, data)
+    import uclrcde_home as home
+
+    db = config["db_path"]
+    if op == "home_overview":
+        return home.home_overview(db, data["case_id"])
+    if op == "home_cases":
+        return home.list_cases(db)
+    if op == "home_close":
+        return home.close_case(db, data["case_id"])
+    if op == "home_reopen":
+        return home.reopen_case(db, data["case_id"])
+    if op == "home_restart":
+        return home.build_restart_file(db, data["case_id"])
+    if op == "home_chat_check":
+        return home.check_chat_length(db, data["case_id"], data["copied_text"],
+                                      question=data.get("question"))
+    if op == "home_branch_start":
+        return home.start_research_branch(db, data["case_id"], data["note_text"])
+    if op == "home_branch_finish":
+        return home.finish_research_branch(db, data["case_id"], data["branch_id"],
+                                           data["finding"], data["source"])
+    return home.research_findings(db, data["case_id"])

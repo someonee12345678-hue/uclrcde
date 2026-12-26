@@ -260,5 +260,192 @@ class UclrcdeHomeTests(unittest.TestCase):
             thread.join(10)
 
 
+# ------------------------------------------------------------- job 2b
+import uclrcde_case_spine as spine
+import uclrcde_packet as packet
+import uclrcde_route as route
+import uclrcde_ui_route as ui_route
+
+
+def build_rich_case(db: str) -> None:
+    """A case with the route loaded, one paper, a timeline row with a
+    checked quote, one done step and one open question."""
+    core.init_uclrcde_db_and_register_matter(
+        db, CASE, "Synthetic home matter", "BC", "Provincial Court", "RESPONDENT")
+    route.load_route(db, CASE)
+    core.ingest_and_lock_legal_source_document(
+        db, CASE, "DOC-SYNTH-1", "Made-up letter",
+        "The blue folder is closed. I paid the made-up deposit on Monday.",
+        "OWN_CASE")
+    spine.add_thread(db, CASE, "TH-01", "claim", "The made-up deposit")
+    spine.add_timeline_row(db, CASE, {
+        "event_date": "2026-12-20", "date_certainty": "exact",
+        "doc_date": "2026-12-19", "source_ref": "DOC-SYNTH-1 para 1",
+        "verbatim_quote": "I paid the made-up deposit", "doc_type": "affidavit",
+        "parties": ["respondent"], "threads": ["TH-01"],
+        "significance": "Deposit paid.", "links": []})
+    core.ingest_and_lock_legal_source_document(
+        db, CASE, "MSG-SYNTH-1", "Incoming message",
+        "Where is the blue folder?", packet._MESSAGE_TYPE)
+    packet.sort_incoming_message(
+        db, CASE, {"text": "Where is the blue folder?",
+                   "message_id": "MSG-SYNTH-1"}, "QUESTION")
+    ui_route.record_done_step(
+        db, CASE, route.MAP_ID,
+        {"kind": "DONE", "step_id": "safety-first", "done_on": "2026-12-24",
+         "proof_doc_id": None, "proof_quote": None},
+        "2026-12-24T09:00:00+00:00")
+
+
+class UclrcdeHomePageTests(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.db = os.path.join(self.temp.name, "home2b.db")
+        build_rich_case(self.db)
+
+    def test_607_2b_overview_you_are_here(self) -> None:
+        overview = home.home_overview(self.db, CASE)
+        self.assertEqual(overview["status"], "OK")
+        self.assertEqual(overview["stop"]["title"], "Which court and which law")
+        self.assertEqual(overview["next_step"]["title"], "Before you file")
+        self.assertIsInstance(overview["missing"], list)
+        self.assertTrue(overview["missing"])
+        self.assertFalse(overview["closed"])
+        self.assertEqual(overview["deadlines_status"], "NOT CHECKED")
+
+    def test_607_2b_cases_close_and_reopen_deletes_nothing(self) -> None:
+        import sqlite3
+
+        def paper_count(db):
+            conn = sqlite3.connect(db)
+            try:
+                return conn.execute(
+                    "SELECT COUNT(*) FROM source_documents WHERE case_id = ?",
+                    (CASE,)).fetchone()[0]
+            finally:
+                conn.close()
+
+        before = paper_count(self.db)
+        cases = home.list_cases(self.db)["cases"]
+        self.assertEqual([c["case_id"] for c in cases], [CASE])
+        self.assertFalse(cases[0]["closed"])
+        home.close_case(self.db, CASE, today=TODAY)
+        self.assertTrue(home.list_cases(self.db)["cases"][0]["closed"])
+        self.assertTrue(home.home_overview(self.db, CASE)["closed"])
+        self.assertEqual(paper_count(self.db), before)
+        home.reopen_case(self.db, CASE, today=TODAY)
+        self.assertFalse(home.list_cases(self.db)["cases"][0]["closed"])
+        self.assertEqual(paper_count(self.db), before)
+
+    def test_607_2b_restart_file_rebuilds_the_case(self) -> None:
+        """The issue's test: the restart file rebuilds the case on an
+        empty phone, and the two match."""
+        restart = home.build_restart_file(self.db, CASE, today=TODAY)
+        self.assertEqual(restart["format"], "uclrcde-restart")
+        self.assertTrue(restart["route"]["loaded"])
+        self.assertEqual(len(restart["route"]["done_steps"]), 1)
+        self.assertEqual(restart["stop_on_map"], "Which court and which law")
+        self.assertEqual(len(restart["open_questions"]), 1)
+        other = os.path.join(self.temp.name, "empty-phone.db")
+        rebuilt = home.rebuild_case(other, restart, today=TODAY)
+        self.assertEqual(rebuilt["status"], "REBUILT")
+        self.assertEqual(rebuilt["problems"], [])
+        again = home.build_restart_file(other, CASE, today=TODAY)
+        self.assertEqual(
+            sorted((p["doc_id"], p["sha256"]) for p in again["papers"]),
+            sorted((p["doc_id"], p["sha256"]) for p in restart["papers"]))
+        self.assertEqual(again["facts"], restart["facts"])
+        self.assertEqual(again["open_questions"], restart["open_questions"])
+        self.assertEqual(again["stop_on_map"], restart["stop_on_map"])
+        self.assertEqual(again["timeline"], restart["timeline"])
+
+    def test_607_2b_chat_length_warning_and_fresh_packet(self) -> None:
+        small = home.check_chat_length(self.db, CASE, "a short chat")
+        self.assertFalse(small["warning"])
+        self.assertIsNone(small["fresh_packet"])
+        copied = "\n".join(
+            f"line {i} about the case and the papers and the hearing"
+            for i in range(600))
+        big = home.check_chat_length(
+            self.db, CASE, copied, question="What is the next date?")
+        self.assertTrue(big["warning"])
+        self.assertGreaterEqual(big["chars"], home.CHAT_WARN_CHARS)
+        self.assertEqual(big["forgotten_first"][0],
+                         "line 0 about the case and the papers and the hearing")
+        fresh = big["fresh_packet"]
+        self.assertLess(fresh.index("RULES FIRST"), fresh.index("YOUR CASE"))
+        self.assertLess(fresh.index("YOUR CASE"), fresh.index("YOUR QUESTION LAST"))
+        self.assertIn("Rule 28", fresh)
+        self.assertTrue(fresh.rstrip().endswith("What is the next date?"))
+
+    def test_607_2b_research_branch_one_finding_with_source(self) -> None:
+        started = home.start_research_branch(
+            self.db, CASE, "Check whether the deposit rule changed", today=TODAY)
+        self.assertEqual(started["branch_id"], "BRANCH-1")
+        with self.assertRaises(ValueError):
+            home.finish_research_branch(self.db, CASE, "BRANCH-1", "A finding.", "")
+        recorded = home.finish_research_branch(
+            self.db, CASE, "BRANCH-1", "It did not change.",
+            "Made-up registry page, read 2026-12-25", today=TODAY)
+        self.assertEqual(recorded["status"], "RECORDED")
+        again = home.finish_research_branch(
+            self.db, CASE, "BRANCH-1", "A different finding.",
+            "Another source", today=TODAY)
+        self.assertEqual(again["status"], "ALREADY_RECORDED")
+        self.assertEqual(again["finding"], "It did not change.")
+        findings = home.research_findings(self.db, CASE)["findings"]
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["source"], "Made-up registry page, read 2026-12-25")
+        with self.assertRaises(ValueError):
+            home.finish_research_branch(self.db, CASE, "BRANCH-99", "X.", "Y.")
+
+    def test_607_2b_home_page_ops_through_the_page(self) -> None:
+        config = {"db_path": self.db,
+                  "ui_dir": str(Path(__file__).resolve().parent.parent / "ui"),
+                  "port": 0}
+        ready = threading.Event()
+        thread = threading.Thread(
+            target=ui.run_legal_server, args=(config, "127.0.0.1", 0, ready),
+            daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(10))
+        port = ready.server_port
+
+        def call(op, **fields):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            conn.request("POST", "/api/legal/app/workspace",
+                         json.dumps({"op": op, "case_id": CASE, **fields}), {
+                             "Content-Type": "application/json",
+                             "Origin": f"http://127.0.0.1:{port}"})
+            reply = conn.getresponse()
+            payload = json.loads(reply.read())
+            conn.close()
+            self.assertEqual(reply.status, 200, payload)
+            return payload
+
+        try:
+            overview = call("home_overview")
+            self.assertEqual(overview["stop"]["title"], "Which court and which law")
+            self.assertEqual(call("home_cases")["cases"][0]["case_id"], CASE)
+            self.assertTrue(call("home_close")["closed"])
+            self.assertFalse(call("home_reopen")["closed"])
+            restart = call("home_restart")
+            self.assertEqual(restart["format"], "uclrcde-restart")
+            started = call("home_branch_start", note_text="A side note")
+            finished = call("home_branch_finish", branch_id=started["branch_id"],
+                            finding="Found it.", source="A made-up page")
+            self.assertEqual(finished["status"], "RECORDED")
+            self.assertEqual(len(call("home_findings")["findings"]), 1)
+            chat = call("home_chat_check", copied_text="x" * (home.CHAT_WARN_CHARS + 1),
+                        question="What is the next date?")
+            self.assertTrue(chat["warning"])
+            self.assertTrue(chat["fresh_packet"].rstrip().endswith("What is the next date?"))
+        finally:
+            ready.server.shutdown()
+            thread.join(10)
+
+
 if __name__ == "__main__":
     unittest.main()
