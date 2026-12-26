@@ -2544,3 +2544,58 @@ def _workspace(config: dict, data: dict) -> dict:
         return home.finish_research_branch(db, data["case_id"], data["branch_id"],
                                            data["finding"], data["source"])
     return home.research_findings(db, data["case_id"])
+
+
+# ---------------------------------------------------------------- B26 job 3a: what do I have to prove? (apccs #608)
+# Existing bytes above are unchanged. New ops: prove_order (the stored
+# picklist entry, its date, what this court cannot order, and the
+# NOT CHECKED wording gap), prove_start (one order + the locked
+# section opened from the library + the split by code), prove_sheet,
+# prove_fact, prove_entry, prove_suggest (refused unless the fact is
+# the person's own, word for word), prove_bad_fact,
+# prove_no_bad_facts, prove_sign (a lawyer signs the split for that
+# section) and prove_print (the printable sheet, holes included).
+# Every other op goes to the previous layer unchanged.
+
+_B26J3A_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B26 job 3a layer: prove ops; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op not in ("prove_order", "prove_start", "prove_sheet", "prove_fact",
+                  "prove_entry", "prove_suggest", "prove_bad_fact",
+                  "prove_no_bad_facts", "prove_sign", "prove_print"):
+        return _B26J3A_PREV_WORKSPACE(config, data)
+    import uclrcde_home as home
+
+    db = config["db_path"]
+    if op == "prove_order":
+        return home.prove_order_info()
+    if op == "prove_start":
+        return home.start_prove_sheet(db, data["case_id"], data["order_wanted"],
+                                      data["doc_id"], data["section_label"])
+    sheet_id = data["sheet_id"]
+    if op == "prove_sheet":
+        return home.prove_sheet_view(db, data["case_id"], sheet_id)
+    if op == "prove_fact":
+        return home.record_prove_fact(db, data["case_id"], sheet_id, data["fact"])
+    if op == "prove_entry":
+        return home.record_prove_entry(
+            db, data["case_id"], sheet_id, data["line_id"],
+            position=data.get("position", ""), why=data.get("why", ""),
+            fact=data.get("fact", ""), proof=data.get("proof", ""),
+            witness=data.get("witness", ""),
+            other_side_best=data.get("other_side_best", ""),
+            proof_kind=data.get("proof_kind", ""))
+    if op == "prove_suggest":
+        return home.suggest_fact_for_line(db, data["case_id"], sheet_id,
+                                          data["line_id"], data["suggested_fact"])
+    if op == "prove_bad_fact":
+        return home.record_bad_fact(db, data["case_id"], sheet_id, data["what"],
+                                    data.get("is_true"), data.get("person_says", ""))
+    if op == "prove_no_bad_facts":
+        return home.declare_no_bad_facts(db, data["case_id"], sheet_id)
+    if op == "prove_sign":
+        return home.sign_prove_split(db, data["case_id"], sheet_id, data["lawyer_name"])
+    return home.render_prove_sheet(db, data["case_id"], sheet_id)

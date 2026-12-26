@@ -63,6 +63,36 @@
 <button id="home-finish-go">Bring the branch back</button>
 <div id="home-findings"></div>
 </div>
+<div id="provebox">
+<h2>What do I have to prove?</h2>
+<p>One question at a time. One order at a time. The court's own wording for an order comes from its Family orders picklist; that wording is not in the stored data, so it is shown as NOT CHECKED, never made up. The law is opened from a locked document on this phone, not typed. Each split is NOT CHECKED until a lawyer signs it for that section. This screen never says a line is won, strong or weak — only no proof yet, one source, or disputed.</p>
+<div id="prove-order"></div>
+<label for="prove-order-wanted">1. What do I want? (one order)</label><input id="prove-order-wanted" maxlength="300" autocomplete="off">
+<label for="prove-doc">2. Locked document with the law</label><input id="prove-doc" maxlength="120" autocomplete="off">
+<label for="prove-section">Section number in that document</label><input id="prove-section" maxlength="40" autocomplete="off">
+<button id="prove-start-go">Open the law and split it</button>
+<div id="prove-lines"></div>
+<label for="prove-line-id">Line (for example (a))</label><input id="prove-line-id" maxlength="20" autocomplete="off">
+<label for="prove-position">You say this line is</label><select id="prove-position"><option value="">not marked</option><option value="agreed">agreed</option><option value="disputed">disputed</option><option value="doesnt_apply">doesn't apply</option></select>
+<label for="prove-why">Why</label><input id="prove-why" maxlength="300" autocomplete="off">
+<label for="prove-fact">4. My fact for this line</label><input id="prove-fact" maxlength="300" autocomplete="off">
+<label for="prove-proof">My proof</label><input id="prove-proof" maxlength="300" autocomplete="off">
+<label for="prove-proof-kind">That proof is</label><select id="prove-proof-kind"><option value="">not set</option><option value="first-hand">first-hand</option><option value="document">a document</option><option value="somebody else said">something somebody else said</option></select>
+<label for="prove-witness">Who can say it first-hand</label><input id="prove-witness" maxlength="300" autocomplete="off">
+<label for="prove-other">The other side's best answer</label><input id="prove-other" maxlength="300" autocomplete="off">
+<button id="prove-entry-go">Save this line</button>
+<label for="prove-suggest">A suggestion: a fact of yours that fits this line (checked word for word)</label><input id="prove-suggest" maxlength="300" autocomplete="off">
+<button id="prove-suggest-go">Check the suggestion</button>
+<div id="prove-suggest-out"></div>
+<h3>Bad facts</h3>
+<label for="prove-bad-what">A fact that looks bad: what it is</label><input id="prove-bad-what" maxlength="300" autocomplete="off">
+<label for="prove-bad-says">What you say about it</label><input id="prove-bad-says" maxlength="300" autocomplete="off">
+<button id="prove-bad-go">Record the bad fact</button>
+<button id="prove-nobad-go">There are no bad facts</button>
+<div id="prove-holes"></div>
+<button id="prove-print-go">Show the printable sheet</button>
+<pre id="prove-print"></pre>
+</div>
 <form id="newcase">
 <h2>Start a practice case</h2>
 <p>Practice mode: use made-up details only. The matter ID is made for you; you never type one.</p>
