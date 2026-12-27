@@ -2887,3 +2887,28 @@ def _workspace(config: dict, data: dict) -> dict:
     html = page.read_text(encoding="utf-8")
     return {"labels": say.check_labels(html),
             "walk": say.screen_reader_walk(html)}
+
+
+# ---------------------------------------------------------------- B29 job 2: packet order for search results (apccs #621)
+# Existing bytes above are unchanged. The passage_search op's results are
+# what get copied into the packet for the chatbot, in this order. From this
+# layer on they are bookended by uclrcde_packet_order: strongest passage
+# first, second strongest last, the rest in between -- the order was kept
+# only because it won the compare_arms test in test_uclrcde_packet_order.py
+# (late_wins IMPROVEMENT, accuracy IMPROVEMENT, on made-up questions).
+# Every other op goes to the previous layer unchanged, and the claim gate
+# still checks every answer against its sources: only the order changed.
+
+_B29_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    result = _B29_PREV_WORKSPACE(config, data)
+    if data.get("op") != "passage_search":
+        return result
+    if not isinstance(result, dict) or result.get("status") != "OK":
+        return result
+    import uclrcde_packet_order as packet_order
+
+    return {**result, "results": packet_order.resort_results(
+        data["query"], result["results"], data.get("on_date") or None)}
