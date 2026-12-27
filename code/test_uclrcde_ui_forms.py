@@ -284,5 +284,243 @@ class UclrcdeBatchLSJTests(unittest.TestCase):
         self.assertIn("FM_UNKNOWN_FILL", json.loads(unrecorded["body"])["reason"])
 
 
+class UclrcdeBatchB25DocumentTests(unittest.TestCase):
+    """B25 job 4: finished documents in Word and PDF, read back before they are handed over."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Print the batch canary line once. Inputs: none. Outputs: none. Errors: none."""
+        print("Canary check: B25 document -> read back before hand-over")
+
+    def setUp(self) -> None:
+        """Make a temporary database with the made-up matter, locked regulation and recorded form. Inputs: none. Outputs: none. Errors: none."""
+        import uclrcde_document as document
+
+        self.document = document
+        self.temp = tempfile.TemporaryDirectory(prefix="uclrcde_b25doc_")
+        self.addCleanup(self.temp.cleanup)
+        self.db = str(Path(self.temp.name) / "synthetic.db")
+        core.init_uclrcde_db_and_register_matter(self.db, MATTER, "Made-up matter", "BC", "Supreme Court", "APPLICANT")
+        core.ingest_and_lock_legal_source_document(self.db, MATTER, "SYNTH-REG-1", "SYNTH Court Rules", REGULATION_TEXT, "MADE_UP")
+        forms.record_form_template(self.db, _template_json())
+
+    def _fill(self, answers: dict | None = None) -> dict:
+        """Fill the made-up form. Inputs: answers. Outputs: the fill. Errors: none."""
+        return forms.fill_form(self.db, "SYNTH-FORM-99", MATTER, answers if answers is not None else _answers(), AT)
+
+    def _save(self, filled_id: int, **changes) -> dict:
+        """Save a finished Word file. Inputs: a fill id and save changes. Outputs: the saved document. Errors: none."""
+        options = {"draft": False, "approved": True}
+        options.update(changes)
+        return self.document.save_document(self.db, filled_id, AT, **options)
+
+    # ------------------------------------------------------------ Word package, determinism, read-back
+
+    def test_b25doc_1_valid_word_package_and_identical_bytes(self) -> None:
+        """The file is a valid Word package, Letter size, locked fixed words, named blanks, page numbers; two runs match byte for byte."""
+        import io
+        import zipfile
+
+        filled = self._fill()
+        first, second = self._save(filled["filled_id"]), self._save(filled["filled_id"])
+        self.assertEqual(first["docx_bytes"], second["docx_bytes"])
+        self.assertEqual(first["docx_sha256"], second["docx_sha256"])
+        self.assertEqual(len(first["docx_sha256"]), 64)
+        self.assertTrue(first["file_name"].endswith(".docx"))
+        with zipfile.ZipFile(io.BytesIO(first["docx_bytes"])) as package:
+            self.assertIsNone(package.testzip())
+            names = package.namelist()
+            self.assertEqual(names, ["[Content_Types].xml", "_rels/.rels", "word/document.xml",
+                                     "word/_rels/document.xml.rels", "word/styles.xml", "word/numbering.xml",
+                                     "word/footer1.xml", "docProps/core.xml"])
+            xml = package.read("word/document.xml").decode("utf-8")
+            footer = package.read("word/footer1.xml").decode("utf-8")
+            infos = {info.filename: info.date_time for info in package.infolist()}
+        self.assertIn('w:w="12240" w:h="15840"', xml)
+        self.assertIn("sdtContentLocked", xml)
+        self.assertIn('<w:tag w:val="fixed-1"/>', xml)
+        for field_id in ("F1", "F2", "F3", "signature", "printed_name", "date_signed"):
+            self.assertIn(f'<w:tag w:val="{field_id}"/>', xml)
+        self.assertIn(" PAGE ", footer)
+        self.assertTrue(all(stamp == (1980, 1, 1, 0, 0, 0) for stamp in infos.values()))
+        paragraphs = self.document.document_paragraphs(self.db, filled["filled_id"])
+        self.assertEqual(self.document.verify_docx(first["docx_bytes"], paragraphs)["status"], "MATCH")
+        texts = self.document.extract_docx_text(first["docx_bytes"])
+        self.assertIn(FIRST_TEXT, texts)
+        self.assertIn(self.document.NO_LAWYER_LINE, texts)
+        self.assertIn(core.LEGAL_INFORMATION_NOTICE, texts)
+
+    def test_b25doc_2_one_changed_fixed_word_is_caught_by_the_read_back(self) -> None:
+        """Changing one fixed word inside the finished file makes the read-back DIFFERENT, and a mismatch hands over no file."""
+        import io
+        import zipfile
+
+        filled = self._fill()
+        saved = self._save(filled["filled_id"])
+        paragraphs = self.document.document_paragraphs(self.db, filled["filled_id"])
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(saved["docx_bytes"])) as package:
+            entries = [(info.filename, package.read(info.filename)) for info in package.infolist()]
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as package:
+            for name, data in entries:
+                if name == "word/document.xml":
+                    data = data.replace(b"must state the facts", b"must state the tales")
+                package.writestr(name, data)
+        changed = buffer.getvalue()
+        self.assertNotEqual(changed, saved["docx_bytes"])
+        self.assertEqual(self.document.verify_docx(changed, paragraphs)["status"], "DIFFERENT")
+        with self.assertRaisesRegex(ValueError, "^DOC_NOT_A_WORD_FILE"):
+            self.document.extract_docx_text(b"this is not a word file")
+
+    def test_b25doc_3_unapproved_save_is_refused(self) -> None:
+        """Without approval there is no file. Inputs: none. Outputs: none. Errors: none."""
+        filled = self._fill()
+        with self.assertRaisesRegex(ValueError, "^DOC_NOT_APPROVED"):
+            self.document.save_document(self.db, filled["filled_id"], AT, approved=False)
+        with sqlite3.connect(self.db) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM doc_saved").fetchone()[0], 0)
+
+    # ------------------------------------------------------------ save refuses while a check fails; the draft route
+
+    def test_b25doc_4_missing_answer_stops_save_and_draft_says_so_first(self) -> None:
+        """A missing answer stops Save; the draft's first lines say DRAFT and name the missing answer."""
+        filled = self._fill({"F1": ["A made-up fact."], "F2": "2026-01-12"})
+        self.assertEqual(filled["missing"], ["F3"])
+        with self.assertRaisesRegex(ValueError, "^DOC_SAVE_REFUSED"):
+            self._save(filled["filled_id"])
+        draft = self._save(filled["filled_id"], draft=True)
+        self.assertTrue(draft["draft"])
+        self.assertTrue(draft["file_name"].endswith("-DRAFT.docx"))
+        texts = self.document.extract_docx_text(draft["docx_bytes"])
+        self.assertEqual(texts[0], self.document.DRAFT_FIRST_LINE)
+        self.assertTrue(texts[1].startswith("Not checked: "))
+        self.assertIn("missing answer", texts[1])
+        self.assertIn("F3", texts[1])
+        self.assertIn(self.document.NO_LAWYER_LINE, texts)
+
+    def test_b25doc_5_quote_not_found_stops_save(self) -> None:
+        """A quote that is not in its locked document stops Save; the same quote found word for word does not."""
+        filled = self._fill()
+        bad = [{"doc_id": "SYNTH-REG-1", "quote": "A made-up quote that is nowhere in the regulation."}]
+        with self.assertRaisesRegex(ValueError, "^DOC_SAVE_REFUSED"):
+            self._save(filled["filled_id"], quotes=bad)
+        draft = self._save(filled["filled_id"], draft=True, quotes=bad)
+        texts = self.document.extract_docx_text(draft["docx_bytes"])
+        self.assertEqual(texts[0], self.document.DRAFT_FIRST_LINE)
+        self.assertIn("quote not found", texts[1])
+        good = [{"doc_id": "SYNTH-REG-1", "quote": FIRST_TEXT}]
+        self.assertFalse(self._save(filled["filled_id"], quotes=good)["draft"])
+
+    def test_b25doc_6_case_not_in_the_library_stops_save(self) -> None:
+        """A made-up case, named in the save or written in an answer, stops Save."""
+        filled = self._fill()
+        with self.assertRaisesRegex(ValueError, "^DOC_SAVE_REFUSED"):
+            self._save(filled["filled_id"], cases=["2099 BCSC 1234"])
+        with self.assertRaisesRegex(ValueError, "^DOC_SAVE_REFUSED"):
+            self._save(filled["filled_id"], cases=["Roe v Doe"])
+        draft = self._save(filled["filled_id"], draft=True, cases=["2099 BCSC 1234"])
+        self.assertIn("case not in the library", self.document.extract_docx_text(draft["docx_bytes"])[1])
+        cited = self._fill(_answers(F3="An order, as in 2099 BCSC 1234, that the made-up notice is set aside."))
+        with self.assertRaisesRegex(ValueError, "^DOC_SAVE_REFUSED"):
+            self._save(cited["filled_id"])
+
+    def test_b25doc_7_lawyer_review_line_replaces_the_no_lawyer_line(self) -> None:
+        """Every saved file says no lawyer reviewed it, until one has. Inputs: none. Outputs: none. Errors: none."""
+        filled = self._fill()
+        plain = self.document.extract_docx_text(self._save(filled["filled_id"])["docx_bytes"])
+        self.assertIn(self.document.NO_LAWYER_LINE, plain)
+        reviewed = self.document.extract_docx_text(
+            self._save(filled["filled_id"], lawyer_reviewed_by="J Roe")["docx_bytes"])
+        self.assertIn("Reviewed by a lawyer: J Roe.", reviewed)
+        self.assertNotIn(self.document.NO_LAWYER_LINE, reviewed)
+
+    # ------------------------------------------------------------ versions
+
+    def test_b25doc_8_version_1_survives_version_3_and_restore_makes_a_new_version(self) -> None:
+        """Version 1 is still there after version 3; opening changes nothing; bringing it back makes version 4."""
+        first = self._fill(_answers(F3="The first made-up order."))
+        self._fill(_answers(F3="The second made-up order."))
+        third = self._fill(_answers(F3="The third made-up order."))
+        self.assertEqual(third["version"], 3)
+        versions = self.document.list_document_versions(self.db, MATTER, "SYNTH-FORM-99")["versions"]
+        self.assertEqual([v["version"] for v in versions], [1, 2, 3])
+        opened = self.document.open_document_version(self.db, first["filled_id"])
+        self.assertIn("The first made-up order.", "\n".join(self.document.extract_docx_text(opened["docx_bytes"])))
+        with sqlite3.connect(self.db) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM fm_filled").fetchone()[0], 3)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM doc_saved").fetchone()[0], 0)
+        restored = self.document.restore_document_version(self.db, first["filled_id"], AT)
+        self.assertEqual(restored["version"], 4)
+        versions = self.document.list_document_versions(self.db, MATTER, "SYNTH-FORM-99")["versions"]
+        self.assertEqual([v["version"] for v in versions], [1, 2, 3, 4])
+        again = self.document.open_document_version(self.db, first["filled_id"])
+        self.assertEqual(again["docx_sha256"], opened["docx_sha256"])
+        self.assertEqual(again["docx_bytes"], opened["docx_bytes"])
+
+    # ------------------------------------------------------------ print page for PDF
+
+    def test_b25doc_9_print_page_is_a_separate_full_size_document(self) -> None:
+        """The print page is Letter, numbered, signed, and never calls the phone screen its preview."""
+        filled = self._fill()
+        page = self.document.build_print_document(self.db, filled["filled_id"])
+        self.assertEqual(page["paper"], "Letter (8.5 x 11 in)")
+        self.assertIn("@page { size: Letter;", page["html"])
+        self.assertIn("<ol>", page["html"])
+        self.assertIn(FIRST_TEXT, page["html"])
+        self.assertIn("Signed:", page["html"])
+        self.assertIn(self.document.NO_LAWYER_LINE, page["html"])
+        self.assertNotIn("preview", page["html"].lower())
+        self.assertIn("Print", page["how_to"])
+        self.assertIn("separate page", page["how_to"])
+
+    # ------------------------------------------------------------ through the page
+
+    def test_b25doc_10_through_the_page_answer_approve_save(self) -> None:
+        """Through the real page routes: fill, approve and save a Word file; a failing save is refused; a draft carries its warning."""
+        import base64
+
+        config = {"db_path": self.db, "ui_dir": str(UI_FOLDER), "port": 8530}
+        headers = {"Host": "127.0.0.1:8530", "Content-Type": "application/json"}
+
+        def call(method: str, path: str, body: object = None) -> dict:
+            """Send one request through the page's server function. Inputs: method, path, body. Outputs: the reply. Errors: none."""
+            raw = None if body is None else json.dumps(body).encode("utf-8")
+            return ui.handle_legal_request(config, {"method": method, "path": path, "headers": headers,
+                                                    "body": raw, "client_ip": "127.0.0.1"}, ui.build_screen_handlers())
+
+        filled = call("POST", "/api/legal/forms/fill", {"form_id": "SYNTH-FORM-99", "case_id": MATTER,
+                                                        "answers": _answers(), "at": AT})
+        self.assertEqual(filled["http_status"], 200)
+        filled_id = json.loads(filled["body"])["filled_id"]
+        body = {"filled_id": filled_id, "at": AT, "approved": True, "draft": False,
+                "quotes": [], "cases": [], "lawyer_reviewed_by": None}
+        saved = call("POST", "/api/legal/forms/save_docx", body)
+        self.assertEqual(saved["http_status"], 200, saved["body"])
+        payload = json.loads(saved["body"])
+        data = base64.b64decode(payload["docx_base64"])
+        self.assertEqual(hashlib.sha256(data).hexdigest(), payload["docx_sha256"])
+        self.assertIn(FIRST_TEXT, self.document.extract_docx_text(data))
+        partial = call("POST", "/api/legal/forms/fill", {"form_id": "SYNTH-FORM-99", "case_id": MATTER,
+                                                         "answers": {"F1": ["A made-up fact."], "F2": "2026-01-12"}, "at": AT})
+        partial_id = json.loads(partial["body"])["filled_id"]
+        refused = call("POST", "/api/legal/forms/save_docx", {**body, "filled_id": partial_id})
+        self.assertEqual(refused["http_status"], 400)
+        self.assertIn("DOC_SAVE_REFUSED", json.loads(refused["body"])["reason"])
+        drafted = call("POST", "/api/legal/forms/save_docx", {**body, "filled_id": partial_id, "draft": True})
+        self.assertEqual(drafted["http_status"], 200, drafted["body"])
+        draft_texts = self.document.extract_docx_text(base64.b64decode(json.loads(drafted["body"])["docx_base64"]))
+        self.assertEqual(draft_texts[0], self.document.DRAFT_FIRST_LINE)
+        self.assertIn("missing answer", draft_texts[1])
+        printed = call("GET", f"/api/legal/forms/print_document?filled_id={filled_id}")
+        self.assertEqual(printed["http_status"], 200)
+        self.assertIn("@page { size: Letter;", json.loads(printed["body"])["html"])
+        versions = call("GET", f"/api/legal/forms/versions?case_id={MATTER}&form_id=SYNTH-FORM-99")
+        self.assertEqual([v["version"] for v in json.loads(versions["body"])["versions"]], [1, 2])
+        restored = call("POST", "/api/legal/forms/restore", {"filled_id": filled_id, "at": AT})
+        self.assertEqual(json.loads(restored["body"])["version"], 3)
+        checked = ui.check_legal_ui_files(str(UI_FOLDER))
+        self.assertEqual(checked["status"], "PASS", checked["problems"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -315,5 +315,53 @@ class UclrcdeBatchOP1Tests(unittest.TestCase):
         self.assertEqual(self.db_dump(), before)
 
 
+class UclrcdeBatchB25LabelTests(unittest.TestCase):
+    """B25 job 1: VERIFIED means a locked document shows it. A person's own typed claim says STATED BY YOU."""
+
+    CLAIM = "The other side never fixed the made-up fence."
+
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: B25 label -> stated, not verified", flush=True)
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="uclrcde_b25_")
+        self.addCleanup(scratch.cleanup)
+        self.db = Path(scratch.name) / "b25.sqlite3"
+        core.init_uclrcde_db_and_register_matter(self.db, CASE, "Made-up fence case", "BC", "Small Claims", "APPLICANT")
+
+    def facts(self):
+        return packet.case_summary(self.db, CASE)["sections"]["Facts in time order"]
+
+    def test_b25_3a_typed_claim_is_never_called_verified(self):
+        packet.sort_incoming_message(self.db, CASE, self.CLAIM + " I noticed on 2099-01-05.", "NEW_FACT")
+        text = json.dumps(self.facts())
+        self.assertIn(packet.STATED_BY_PERSON, text)
+        self.assertNotIn("VERIFIED", text)
+
+    def test_b25_3b_document_fact_is_still_verified(self):
+        text = "The made-up fence was repaired on 2099-01-06."
+        core.ingest_and_lock_legal_source_document(self.db, CASE, "DOC-SYNTH-1", "Made-up invoice", text, "OWN_CASE")
+        spine.add_thread(self.db, CASE, "TH-01", "issue", "The made-up fence")
+        spine.add_timeline_row(self.db, CASE, {
+            "event_date": "2099-01-06", "date_certainty": "exact", "doc_date": "2099-01-06", "source_ref": "DOC-SYNTH-1 para 1",
+            "verbatim_quote": text, "doc_type": "email", "parties": ["respondent"], "threads": ["TH-01"],
+            "significance": "Made-up repair.", "links": []})
+        self.assertEqual([item["fact"]["status"] for item in self.facts()], ["VERIFIED"])
+
+    def test_b25_3c_the_chatbot_is_told_who_said_it(self):
+        import uclrcde_ui as ui
+
+        packet.sort_incoming_message(self.db, CASE, self.CLAIM, "NEW_FACT")
+        core.ingest_and_lock_legal_source_document(self.db, CASE, "RULE-SYNTH-1", "Made-up rule",
+                                                   "A defendant must file a reply within 14 days.", "MADE_UP")
+        ask = lambda op, **data: ui._workspace({"db_path": self.db}, {"op": op, "case_id": CASE, **data})
+        preview = ask("preview", revision=ask("prepare")["revision"], question="How long?", phrases=["must file a reply"])["preview"]
+        confirmed = preview.split("CONFIRMED CASE", 1)[1]
+        self.assertIn(self.CLAIM, confirmed)
+        self.assertIn(packet.STATED_BY_PERSON, confirmed)
+        self.assertNotIn('"VERIFIED"', confirmed)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,3 +21,5 @@ button:disabled {opacity:.5;cursor:default}
 body:not(.show) .advanced {display:none}
 .large {font-size:1.25rem}
 @media print {nav,button {display:none} #notice {display:block}}
+#said {position:fixed;left:8px;right:8px;bottom:calc(72px + env(safe-area-inset-bottom));margin:0 auto;max-width:43rem;max-height:40vh;overflow:auto;padding:.8rem 1rem;border-radius:.8rem;background:#173d38;color:white;font-weight:600;z-index:2;cursor:pointer}
+#said:empty {display:none}

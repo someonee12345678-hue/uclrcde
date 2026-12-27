@@ -427,3 +427,38 @@ def run_corrected_legal_server(config: dict, host: str = "127.0.0.1", port: int 
         pass
     finally:
         server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# B22 MCP route (apccs #592): /mcp is served by the corrected server so the
+# tailnet/Funnel door (part 5) reaches the same port. The MCP door does its
+# own auth on every request; the page server's host-header rule does not
+# apply here because tunnel callers arrive with a public host name. The MCP
+# handler itself refuses anything without the device bearer token, and
+# case_memory is never served from an address (see uclrcde_mcp).
+# ---------------------------------------------------------------------------
+
+_B22_PREV_HANDLE_CORRECTED = handle_corrected_request
+
+
+def handle_corrected_request(config: dict, request: dict, handlers: dict | None = None) -> dict:
+    """B22: route /mcp to the MCP door; everything else is the previous handler."""
+    path = str(request.get("path") or "").split("?", 1)[0]
+    if path == "/mcp":
+        import uclrcde_mcp as _mcp
+        import uclrcde_mcp_tools  # noqa: F401  (registers the B22 tools)
+        body = request.get("body") or b""
+        if isinstance(body, (bytes, bytearray)):
+            try:
+                parsed = json.loads(body) if body else {}
+            except ValueError:
+                parsed = {}
+        else:
+            parsed = body
+        mcp_request = {"method": request.get("method", "POST"), "path": "/mcp",
+                       "client_ip": request.get("client_ip", ""), "transport": "http", "body": parsed}
+        reply = _mcp.handle_uclrcde_mcp_request(config["db_path"], mcp_request,
+                                                dict(request.get("headers") or {}), "b22-mcp")
+        return {"http_status": reply["status"], "headers": reply["headers"],
+                "body": reply["body"] if reply["body"] is not None else {}}
+    return _B22_PREV_HANDLE_CORRECTED(config, request, handlers)

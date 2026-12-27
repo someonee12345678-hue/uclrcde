@@ -594,3 +594,247 @@ def search_locked_documents(db_path, case_id, words):
     finally:
         conn.close()
     return [r[0] for r in rows]
+
+
+# ---------------------------------------------------------------- B25 job 6: the vault connection (apccs #602, steps 6-7)
+# Existing bytes above are unchanged. open_uclrcde_db is now the one opener:
+# when the file on disk is a SQLCipher vault, it opens through
+# uclrcde_vault with the person's passphrase and hands back a connection
+# whose SQLCipher errors are translated into the matching sqlite3 errors,
+# so the engine's 37 existing `except sqlite3...` catches (13 modules) work
+# unchanged on encrypted cases. Plain files open exactly as before. There
+# is no silent fallback: an encrypted file with no passphrase, or a wrong
+# one, opens nothing and says why in plain words.
+
+_B25_PREV_OPEN_UCLRCDE_DB = open_uclrcde_db
+_B25_VAULT_PASSPHRASES: dict = {}
+
+_SQLITE_ERROR_BY_NAME = {
+    name: getattr(sqlite3, name) for name in (
+        "Error", "InterfaceError", "DatabaseError", "DataError",
+        "OperationalError", "IntegrityError", "InternalError",
+        "ProgrammingError", "NotSupportedError")
+    if isinstance(getattr(sqlite3, name, None), type)
+}
+
+
+def _b25_as_sqlite_error(error):
+    """Translate one SQLCipher error into the matching sqlite3 error class.
+
+    Inputs: an exception raised by a SQLCipher connection or cursor.
+    Outputs: a sqlite3 error with the same message, or the original error
+    when it is not a SQLCipher error. Errors: none."""
+    if isinstance(error, sqlite3.Error):
+        return error
+    module = type(error).__module__ or ""
+    if "sqlcipher" not in module and "pysqlcipher" not in module:
+        return error
+    translated = _SQLITE_ERROR_BY_NAME.get(type(error).__name__)
+    if translated is None:
+        return error
+    return translated(str(error))
+
+
+def _b25_db_key(db_path) -> str:
+    """The registry key for one database path. Inputs: a path. Outputs: its resolved text form."""
+    return str(Path(db_path).resolve())
+
+
+def remember_vault_passphrase(db_path, passphrase) -> None:
+    """Hold one database's passphrase in memory only, for this process.
+
+    Inputs: the database path and the passphrase the person typed.
+    Outputs: none. The passphrase is never written to disk or logged.
+    Errors: ValueError when the passphrase is not a string of 8+ characters."""
+    if not isinstance(passphrase, str) or len(passphrase) < 8:
+        raise ValueError("The passphrase must be at least 8 characters. Nothing was opened.")
+    _B25_VAULT_PASSPHRASES[_b25_db_key(db_path)] = passphrase
+
+
+def forget_vault_passphrase(db_path) -> None:
+    """Drop one database's remembered passphrase (locking the vault). Inputs: the path. Outputs: none."""
+    _B25_VAULT_PASSPHRASES.pop(_b25_db_key(db_path), None)
+
+
+def vault_passphrase_remembered(db_path) -> bool:
+    """Inputs: a database path. Outputs: True when this process holds its passphrase."""
+    return _b25_db_key(db_path) in _B25_VAULT_PASSPHRASES
+
+
+def is_encrypted_db_file(db_path) -> bool:
+    """Inputs: a database path. Outputs: True when the file exists and does
+    not start with the plain SQLite header (a SQLCipher vault). Errors: none."""
+    try:
+        path = Path(db_path)
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+        with open(path, "rb") as handle:
+            return handle.read(16) != b"SQLite format 3\x00"
+    except OSError:
+        return False
+
+
+class _VaultCursor:
+    """A SQLCipher cursor that raises sqlite3 errors instead of SQLCipher's own."""
+
+    def __init__(self, raw):
+        object.__setattr__(self, "_raw", raw)
+
+    def execute(self, sql, parameters=()):
+        try:
+            self._raw.execute(sql, parameters)
+        except Exception as error:
+            raise _b25_as_sqlite_error(error) from None
+        return self
+
+    def executemany(self, sql, seq_of_parameters):
+        try:
+            self._raw.executemany(sql, seq_of_parameters)
+        except Exception as error:
+            raise _b25_as_sqlite_error(error) from None
+        return self
+
+    def executescript(self, sql_script):
+        try:
+            self._raw.executescript(sql_script)
+        except Exception as error:
+            raise _b25_as_sqlite_error(error) from None
+        return self
+
+    def fetchone(self):
+        return self._raw.fetchone()
+
+    def fetchmany(self, size=None):
+        return self._raw.fetchmany() if size is None else self._raw.fetchmany(size)
+
+    def fetchall(self):
+        return self._raw.fetchall()
+
+    def __iter__(self):
+        return iter(self._raw)
+
+    def __next__(self):
+        return next(self._raw)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_raw"), name)
+
+    def __setattr__(self, name, value):
+        if name == "_raw":
+            object.__setattr__(self, name, value)
+        else:
+            setattr(object.__getattribute__(self, "_raw"), name, value)
+
+
+class _VaultConnection:
+    """A SQLCipher connection that behaves like a sqlite3 connection.
+
+    Every operation translates SQLCipher's error classes into the matching
+    sqlite3 ones (apccs #602 step 7), so existing engine code that catches
+    sqlite3 errors handles an encrypted case the same way as a plain one."""
+
+    def __init__(self, raw):
+        object.__setattr__(self, "_raw", raw)
+
+    def execute(self, sql, parameters=()):
+        try:
+            return _VaultCursor(self._raw.execute(sql, parameters))
+        except Exception as error:
+            raise _b25_as_sqlite_error(error) from None
+
+    def executemany(self, sql, seq_of_parameters):
+        try:
+            return _VaultCursor(self._raw.executemany(sql, seq_of_parameters))
+        except Exception as error:
+            raise _b25_as_sqlite_error(error) from None
+
+    def executescript(self, sql_script):
+        try:
+            return _VaultCursor(self._raw.executescript(sql_script))
+        except Exception as error:
+            raise _b25_as_sqlite_error(error) from None
+
+    def cursor(self):
+        return _VaultCursor(self._raw.cursor())
+
+    def commit(self):
+        try:
+            self._raw.commit()
+        except Exception as error:
+            raise _b25_as_sqlite_error(error) from None
+
+    def rollback(self):
+        try:
+            self._raw.rollback()
+        except Exception as error:
+            raise _b25_as_sqlite_error(error) from None
+
+    def close(self):
+        self._raw.close()
+
+    def backup(self, target, *args, **kwargs):
+        raw_target = target._raw if isinstance(target, _VaultConnection) else target
+        try:
+            return self._raw.backup(raw_target, *args, **kwargs)
+        except Exception as error:
+            raise _b25_as_sqlite_error(error) from None
+
+    def set_authorizer(self, authorizer_callback):
+        return self._raw.set_authorizer(authorizer_callback)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            if exc_type is None:
+                self.commit()
+            else:
+                self.rollback()
+        except Exception as error:
+            raise _b25_as_sqlite_error(error) from None
+        return False
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_raw"), name)
+
+    def __setattr__(self, name, value):
+        if name == "_raw":
+            object.__setattr__(self, name, value)
+        else:
+            setattr(object.__getattribute__(self, "_raw"), name, value)
+
+
+def open_uclrcde_db(db_path, passphrase=None):
+    """Open the case database: plain files as before, vaults through SQLCipher.
+
+    Inputs: the database path and, for an encrypted file, the passphrase
+    (or one remembered earlier in this process by remember_vault_passphrase).
+    Outputs: a connection. For a vault the connection translates SQLCipher
+    errors into sqlite3 errors. Errors: ValueError in plain words when an
+    encrypted file has no passphrase or the passphrase is wrong; nothing is
+    opened then, and there is never a silent fallback to a plain database."""
+    if db_path is None or not str(db_path).strip() or Path(db_path).is_dir():
+        return _B25_PREV_OPEN_UCLRCDE_DB(db_path)
+    if not is_encrypted_db_file(db_path):
+        return _B25_PREV_OPEN_UCLRCDE_DB(db_path)
+    key = passphrase if passphrase is not None else _B25_VAULT_PASSPHRASES.get(_b25_db_key(db_path))
+    if key is None:
+        raise ValueError(
+            "This case database is encrypted. Type its passphrase to open it. Nothing was opened.")
+    import uclrcde_vault as vault
+
+    raw = vault.open_vault(db_path, key)
+    conn = _VaultConnection(raw)
+    try:
+        mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+        if str(mode).lower() != "wal":
+            raise RuntimeError(f"could not switch database to WAL mode (got {mode!r})")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.executescript(_SCHEMA)
+        conn.set_authorizer(_uclrcde_authorizer)
+    except Exception:
+        conn.close()
+        raise
+    _B25_VAULT_PASSPHRASES[_b25_db_key(db_path)] = key
+    return conn

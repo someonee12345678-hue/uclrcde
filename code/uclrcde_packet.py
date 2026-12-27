@@ -640,3 +640,48 @@ def profile(db_path):
                             "(SELECT MAX(version) FROM op1_profile_values WHERE key = p.key) ORDER BY p.key")
         values = {key: json.loads(value) for key, value in rows if key in _PROFILE_KEYS}
     return _result("OK", values=values)
+
+
+# ---------------------------------------------------------------- B25 job 1: a typed message proves only that it was typed
+# Existing bytes above are unchanged; this later definition replaces the earlier one when the module loads.
+# A typed claim such as "the other side never fixed the fence" came out as VERIFIED, on the Prepare screen and in
+# the packet for the chatbot, because its words matched the message they came from.
+
+from contextvars import ContextVar  # noqa: E402
+
+STATED_BY_PERSON = "STATED BY YOU"
+_B25_PREV_CASE_SUMMARY = case_summary
+_B25_PREV_BUILD_CASE_PACKET = build_case_packet
+_BUILDING_UNITS = ContextVar("uclrcde_b25_building_units", default=False)
+
+
+def _label_typed_words(value, typed_ids):
+    """Give every field whose only source is a typed message the STATED BY YOU label. Nothing else changes."""
+    if isinstance(value, list):
+        return [_label_typed_words(item, typed_ids) for item in value]
+    if not isinstance(value, dict):
+        return value
+    changed = {key: _label_typed_words(item, typed_ids) for key, item in value.items()}
+    if changed.get("status") == "VERIFIED" and changed.get("doc_id") in typed_ids:
+        changed["status"] = STATED_BY_PERSON
+    return changed
+
+
+def case_summary(db_path, case_id):
+    """The eight ordered case sections. VERIFIED now means a locked document shows it; typed words say STATED BY YOU."""
+    result = _B25_PREV_CASE_SUMMARY(db_path, case_id)
+    if result.get("status") != "OK" or _BUILDING_UNITS.get():
+        return result
+    with closing(core.open_uclrcde_db(db_path)) as conn:
+        typed_ids = {row[0] for row in conn.execute(
+            "SELECT doc_id FROM source_documents WHERE source_type = ?", (_MESSAGE_TYPE,))}
+    return {**result, "sections": _label_typed_words(result["sections"], typed_ids)}
+
+
+def build_case_packet(db_path, case_id, question, rule_ids, need_date=None):
+    """The unit packet as before: it picks its fact units by the earlier label, and each unit names its own source."""
+    token = _BUILDING_UNITS.set(True)
+    try:
+        return _B25_PREV_BUILD_CASE_PACKET(db_path, case_id, question, rule_ids, need_date)
+    finally:
+        _BUILDING_UNITS.reset(token)

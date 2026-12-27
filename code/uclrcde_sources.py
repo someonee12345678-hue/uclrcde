@@ -1254,3 +1254,137 @@ __all__ += [
     "fetch_and_lock_federal_act",
     "preferred_copy",
 ]
+
+
+# ---------------------------------------------------------------------------
+# B22 gate fix (apccs #591, correction 1): the two false-drop patterns from
+# the run on real public BC judgments (numbered-list markers, and bracketed
+# anonymising like "[the Child]"). This definition wraps the LS-B one above:
+# an exact match is tried first, unchanged; only on NOT_FOUND are the two
+# patterns — and nothing looser — allowed. A changed word still fails.
+# ---------------------------------------------------------------------------
+
+import re as _re_b22
+
+_B22_LIST_MARKER = _re_b22.compile(r"^(?:\d{1,4}\.|\[\d{1,4}\])$")
+_B22_BRACKET_SPAN = _re_b22.compile(r"\[[^\]]{1,60}\]")
+
+
+def _b22_word_spans(normalized: str, index_map: list, original: str) -> list:
+    """(word, original_start, original_end) for each word of a normalized text."""
+    spans = []
+    position = 0
+    for word in normalized.split(" "):
+        if not word:
+            position += 1
+            continue
+        start_norm = position
+        end_norm = start_norm + len(word)
+        spans.append((word, index_map[start_norm], index_map[end_norm - 1] + 1))
+        position = end_norm + 1
+    return spans
+
+
+def _b22_relaxed_match(quote: str, passage: str):
+    """Word-level match allowing exactly the two false-drop patterns.
+
+    Pattern 1: numbered-list markers in the passage ("12." or "[12]" standing
+    as their own word) may be skipped. Pattern 2: a bracketed span in the
+    quote ("[the Child]") may stand for one to six words of the passage.
+    Returns (start, end) original offsets or None."""
+    normalized_quote, _ = normalize_for_quote_match(quote)
+    normalized_passage, index_map = normalize_for_quote_match(passage)
+    quote_words = [w for w in normalized_quote.split(" ") if w]
+    passage_spans = _b22_word_spans(normalized_passage, index_map, passage)
+    passage_words = [w for w, _, _ in passage_spans]
+    # Tokenise the quote into fixed words and bracket wildcards.
+    tokens = []
+    for word in quote_words:
+        if word.startswith("[") and word.endswith("]"):
+            tokens.append(("wild", word))
+        elif tokens and tokens[-1][0] == "wild" and not tokens[-1][1].endswith("]"):
+            tokens[-1] = ("wild", tokens[-1][1] + " " + word)
+        else:
+            tokens.append(("word", word))
+    # Bracketed spans may span several quote words; rebuild them from the raw quote.
+    raw_brackets = _B22_BRACKET_SPAN.findall(quote)
+    if raw_brackets:
+        tokens = []
+        cursor = " ".join(quote_words)
+        pieces = _B22_BRACKET_SPAN.split(" ".join(quote_words))
+        for index, piece in enumerate(pieces):
+            for word in piece.split():
+                tokens.append(("word", word))
+            if index < len(raw_brackets):
+                tokens.append(("wild", raw_brackets[index]))
+    total = len(passage_words)
+
+    def match_from(ti: int, pi: int):
+        """Yield the passage end index when tokens[ti:] match at pi."""
+        if ti == len(tokens):
+            yield pi
+            return
+        kind, value = tokens[ti]
+        if kind == "word":
+            if pi < total and passage_words[pi] == value:
+                yield from match_from(ti + 1, pi + 1)
+            return
+        for take in range(1, 7):
+            if pi + take <= total:
+                yield from match_from(ti + 1, pi + take)
+
+    for start in range(total + 1):
+        # Pattern 1: list markers may sit before or between matched words.
+        pi = start
+        while pi < total and _B22_LIST_MARKER.match(passage_words[pi]):
+            pi += 1
+        for end in match_from_with_markers(tokens, passage_words, pi):
+            first = passage_spans[start if start < total else total - 1]
+            last = passage_spans[end - 1] if end > pi else passage_spans[pi - 1]
+            return first[1], last[2]
+    return None
+
+
+def match_from_with_markers(tokens, passage_words, pi):
+    """Match all tokens at pi, skipping list-marker words between tokens."""
+    if not tokens:
+        yield pi
+        return
+    kind, value = tokens[0]
+    if kind == "word":
+        if pi < len(passage_words) and passage_words[pi] == value:
+            nxt = pi + 1
+            while nxt < len(passage_words) and _B22_LIST_MARKER.match(passage_words[nxt]):
+                nxt += 1
+            yield from match_from_with_markers(tokens[1:], passage_words, nxt)
+        return
+    for take in range(1, 7):
+        end = pi + take
+        if end <= len(passage_words):
+            nxt = end
+            while nxt < len(passage_words) and _B22_LIST_MARKER.match(passage_words[nxt]):
+                nxt += 1
+            yield from match_from_with_markers(tokens[1:], passage_words, nxt)
+
+
+_B22_PREV_VERIFY = verify_quote_in_passage
+
+
+def verify_quote_in_passage(quote: str, passage: str) -> dict:
+    """Exact match first (the LS-B behaviour above, unchanged). Only when the
+    exact match is NOT_FOUND, the two judgment patterns from apccs #591
+    correction 1 are tried: numbered-list markers in the passage, and a
+    bracketed anonymising span in the quote standing for a few passage words.
+    A changed word still returns NOT_FOUND."""
+    result = _B22_PREV_VERIFY(quote, passage)
+    if result.get("verified"):
+        return result
+    try:
+        found = _b22_relaxed_match(quote, passage)
+    except Exception:
+        return result
+    if found is None:
+        return result
+    start, end = found
+    return {"verified": True, "char_offset": start, "end_offset": end,
+            "original_text": passage[start:end], "pattern": "judgment-list-or-bracket"}

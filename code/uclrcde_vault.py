@@ -198,7 +198,8 @@ def migrate_plain_to_vault(plain_path, vault_path, passphrase: str) -> dict:
         plain_counts = _row_counts(plain)
     finally:
         plain.close()
-    if counts != plain_counts:
+    # Opening the copy adds the empty change-log tables, so compare the tables the plain database has.
+    if {name: counts.get(name) for name in plain_counts} != plain_counts:
         raise VaultError("The encrypted copy does not hold the same rows as the plain database. "
                          "The plain database is untouched; do not use the copy.")
     return {"status": "MIGRATED", "rows": counts, "plain_kept": True}

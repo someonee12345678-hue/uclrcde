@@ -720,3 +720,39 @@ def handle_screen_request(config: dict, request: dict) -> dict:
     except ValueError as error:
         return _reply(400, {"status": "ERROR", "reason": str(error)})
     return _reply(200, result)
+
+
+# ---------------------------------------------------------------- B25 job 1: urgent help never needs a court route
+# Existing bytes above are unchanged; this later definition replaces the earlier one when the module loads.
+# On a fresh install there is no court route, and the check ended in PE_UNKNOWN_MAP for a person who had just said
+# they could be jailed. The four answers are now always answered; only the deadline part needs a route.
+
+DEADLINES_NOT_CHECKED_LINE = "Deadlines were NOT CHECKED: no court route is loaded for this case. Check your papers for a date."
+_B25_PREV_URGENT = check_urgent_help
+
+
+def check_urgent_help(db_path: str, case_id: str, map_id: str, answers: dict, today: str, settings: dict) -> dict:
+    """Flag urgent signs in plain words, with or without a court route.
+
+    Inputs: as the earlier check_urgent_help; map_id may also be blank or name no recorded map.
+    Outputs: as before, plus "deadlines_checked". With no route, only the four answers are used and "line" says so.
+    Errors: RT_BAD_ANSWERS, RT_BAD_SETTINGS, RT_BAD_DATE; RT_UNKNOWN_MATTER for a case that is not registered.
+    """
+    try:
+        return {**_B25_PREV_URGENT(db_path, case_id, map_id, answers, today, settings), "deadlines_checked": True}
+    except ValueError as error:
+        if not str(error).startswith("PE_UNKNOWN_MAP"):
+            raise
+    flags = [{"code": key, "line": f'Urgent sign: "{URGENT_QUESTIONS[key]}" You answered {answers[key]}.'}
+             for key in URGENT_QUESTIONS if answers[key] in ("YES", "NOT_SURE")]
+    level = "URGENT" if flags else "NONE"
+    if not _matter_exists(db_path, case_id):
+        raise _bad("RT_UNKNOWN_MATTER", f"no matter {case_id!r} is registered")
+    with closing(_open(db_path)) as conn:
+        cursor = conn.execute("INSERT INTO rt_urgent_checks (case_id, answers_json, level, flags_json, today, at) VALUES (?, ?, ?, ?, ?, ?)",
+                              (case_id, _canonical(answers), level, _canonical(flags), today, _now()))
+        conn.commit()
+        check_id = cursor.lastrowid
+    line = (URGENT_YES_LINE if flags else URGENT_NONE_LINE) + " " + DEADLINES_NOT_CHECKED_LINE
+    return {"check_id": check_id, "level": level, "flags": flags, "line": line, "deadlines_checked": False,
+            "notice": core.LEGAL_INFORMATION_NOTICE, "ai_used": False}
