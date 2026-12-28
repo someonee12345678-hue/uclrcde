@@ -4159,3 +4159,22 @@ def prep_sign_guide(db_path, guide_id, signed_by, signed_on):
     import uclrcde_law_math as _law_math
     return _law_math.sign_practice_guide(db_path, guide_id,
                                          signed_by, signed_on)
+
+
+# ---------------------------------------------------------------- B32 job 1: the restart file on a new case
+# Existing bytes above are unchanged. A case with no timeline yet has no
+# timeline tables, and the restart file failed on it with "no such table".
+
+_B32_PREV_BUILD_RESTART_FILE = build_restart_file
+
+
+def build_restart_file(db_path, case_id: str, *, today: str | None = None) -> dict:
+    """B32 layer: make sure the timeline tables exist, then build the file as before."""
+    import uclrcde_case_spine as spine
+
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        spine._ensure_spine_tables(conn)
+    finally:
+        conn.close()
+    return _B32_PREV_BUILD_RESTART_FILE(db_path, case_id, today=today)

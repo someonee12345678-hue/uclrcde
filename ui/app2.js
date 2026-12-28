@@ -1,4 +1,6 @@
 "use strict";
+// The day where the person is. toISOString() gives the day in Greenwich, which is already tomorrow on a BC evening.
+const localDay = () => { const d = new Date(); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-"); };
 (() => {
   const el = id => document.getElementById(id);
   const node = (tag, text = "") => {
@@ -179,7 +181,7 @@
   on(el("check"), async () => {
     const version = epoch;
     const result = await workspace("gate_check", {...request, reply:el("reply").value, reply2:el("reply2").value,
-      on_date:new Date().toISOString().slice(0, 10)});
+      on_date:localDay()});
     if (version !== epoch) return;
     const gate = result.gate;
     if (gate.status === "OPEN") {
@@ -216,6 +218,7 @@
     const selected = sessionStorage.getItem("workspaceMatter");
     if ([...el("matter").options].some(o => o.value === selected)) el("matter").value = selected;
     el("identifier").textContent = "Matter ID " + el("matter").value;
+    document.dispatchEvent(new Event("case-ready")); // the parts below wait for this, so none of them asks about nobody's case
     await collect();
   }
   on(el("matter"), () => {
@@ -452,7 +455,7 @@
         rule_name: el("lesson-name").value, rule_number: el("lesson-number").value,
         source_url: el("lesson-url").value, paste: el("lesson-paste").value,
         paste_date_line: el("lesson-dateline").value, official_date_line: el("lesson-dateline").value,
-        fetched_on: new Date().toISOString().slice(0, 10), today: new Date().toISOString().slice(0, 10),
+        fetched_on: localDay(), today: localDay(),
         approved: true, online: navigator.onLine
       });
       say("lesson-result", result.line || result.status);
@@ -512,7 +515,7 @@
       await showPapers();
     } catch (error) { say("paper-counts", error.message); }
   });
-  el("matter").addEventListener("change", () => { showPapers().catch(() => {}); });
+  for (const [where, what] of [[el("matter"), "change"], [document, "case-ready"]]) where.addEventListener(what, () => { showPapers().catch(() => {}); });
 })();
 
 // B25 job 3 (apccs #599): the meaning check behind Ask. The person pastes
@@ -553,7 +556,7 @@
         revision: prep.revision, question: el("question").value,
         phrases: el("phrase").value.split("\n").filter(Boolean),
         reply: el("reply").value, reply2: el("reply2").value,
-        on_date: new Date().toISOString().slice(0, 10),
+        on_date: localDay(),
         company: company1.value, second_company: company2.value,
         person_confirmed: saw.checked};
       const response = await fetch("/api/legal/app/workspace", {method: "POST",
@@ -652,7 +655,7 @@
     node("p", "Scanned pages: blank pages are flagged now. Weak scan lines are NOT CHECKED — this app has no scan reader yet."),
     field("Scanned pages (put === PAGE === on its own line between pages)", scanText), scanGo, out);
   el("papers").append(panel);
-  const say = lines => out.replaceChildren(...lines.map(line => node("p", line)));
+  const say = lines => out.replaceChildren(...(lines.length ? lines : ["There's nothing here yet."]).map(line => node("p", line)));
   async function fillPapers() {
     try {
       const result = await workspace("papers");
@@ -666,7 +669,7 @@
     } catch (error) { /* the Collect list shows its own errors */ }
   }
   el("matter").addEventListener("change", fillPapers);
-  fillPapers();
+  document.addEventListener("case-ready", fillPapers);
   linkGo.addEventListener("click", async () => {
     try {
       const result = await workspace("paper_link", {from_doc_id: paperSel.value, to_doc_id: otherSel.value,
@@ -686,7 +689,7 @@
   amendGo.addEventListener("click", async () => {
     try {
       const result = await workspace("paper_amend", {new_doc_id: paperSel.value, prior_doc_id: otherSel.value,
-        initials: initials.value, confirmed_on: new Date().toISOString().slice(0, 10), ...cardFields()});
+        initials: initials.value, confirmed_on: localDay(), ...cardFields()});
       say(["Recorded. The older paper now shows as replaced; the first paper is the current version."]);
     } catch (error) { say([error.message]); }
   });
@@ -720,6 +723,11 @@
 // rules, fact conflicts, privacy before copying, the case spine, loading a
 // court route, the backup check and the case owner record.
 (() => {
+  const on = (target, task, event = "click") => target.addEventListener(event, async e => {
+    e.preventDefault();
+    el("error").textContent = "";
+    try { await task(); } catch (error) { el("error").textContent = error.message; }
+  });
   const el = id => document.getElementById(id);
   const node = (tag, text = "") => { const item = document.createElement(tag); item.textContent = text; return item; };
   const api = async (path, data) => {
@@ -734,7 +742,7 @@
   const field = (label, input) => { const wrap = node("label", label); wrap.append(input); return wrap; };
   const textIn = label => { const input = node("input"); input.setAttribute("aria-label", label); return input; };
   const areaIn = label => { const input = node("textarea"); input.setAttribute("aria-label", label); return input; };
-  const say = (out, lines) => out.replaceChildren(...lines.map(line => node("p", line)));
+  const say = (out, lines) => out.replaceChildren(...(lines.length ? lines : ["There's nothing here yet."]).map(line => node("p", line)));
 
   // --- who is asking (row 1b) + the owner record, in Tools
   const tools = el("Tools");
@@ -812,7 +820,7 @@
   });
   dlSign.addEventListener("click", async () => {
     try { const r = await workspace("deadline_rule_sign", {deadline_id: dlId.value, version: 1,
-        signed_by: {role: "lawyer", name: dlSignName.value}, signed_on: new Date().toISOString().slice(0, 10)});
+        signed_by: {role: "lawyer", name: dlSignName.value}, signed_on: localDay()});
       say(dlOut, ["Signature: " + r.status + "."]);
     } catch (e) { say(dlOut, [e.message]); }
   });
@@ -1218,7 +1226,7 @@
       const card = node("article");
       card.append(node("h3", item.title + " (" + item.kind + ")"));
       const a = item.answers || {};
-      card.append(node("p", "Made by " + (a.made_by || "?") + (a.made_on ? ", " + a.made_on : "") + ". Saw it happen: " + (a.saw_it || "?") + ". Can come to court: " + (a.can_come || "not answered") + ".")));
+      card.append(node("p", "Made by " + (a.made_by || "?") + (a.made_on ? ", " + a.made_on : "") + ". Saw it happen: " + (a.saw_it || "?") + ". Can come to court: " + (a.can_come || "not answered") + "."));
       if (a.line_id) card.append(node("p", "For line " + a.line_id + " of the prove sheet."));
       card.append(node("p", "Whole thing: " + (a.whole || "not answered") + ". Fact or opinion: " + (a.fact_or_opinion || "not answered") + "."));
       for (const flag of item.flags || []) {
@@ -1423,16 +1431,16 @@
   on(el("prep-after-go"), loadPrepAfter);
   loadPrepInfo();
   // B26 job 6 (apccs #611): one drive that brings everything back.
-  el("drive-status-go").addEventListener("click", async () => {
+  on(el("drive-status-go"), async () => {
     const view = await workspace("drive_status", {drive_dir: el("drive-dir").value});
     el("drive-status").textContent = (view.lines || []).join("\n");
   });
-  el("drive-make-go").addEventListener("click", async () => {
+  on(el("drive-make-go"), async () => {
     const made = await workspace("drive_make", {drive_dir: el("drive-dir").value, passphrase: el("drive-words").value});
     el("drive-words").value = "";
     el("drive-make-result").textContent = made.status + ": " + (made.cases || []).length + " case(s), " + made.files + " sealed file(s), " + made.total_bytes + " bytes. Now check: is my drive ready?";
   });
-  el("drive-restore-go").addEventListener("click", async () => {
+  on(el("drive-restore-go"), async () => {
     const back = await workspace("drive_restore", {drive_dir: el("drive-dir").value, passphrase: el("drive-words").value, target_db: el("drive-target").value});
     el("drive-words").value = "";
     const out = [back.status + ": brought back " + (back.restored || []).join(", ") + "."];
@@ -1440,8 +1448,9 @@
     for (const problem of back.problems || []) out.push(problem);
     out.push("Still needs the internet or a new sign-in: " + (back.needs_internet || []).join("; ") + ".");
     el("drive-restore-result").textContent = out.join("\n");
+  });
   // B26 job 7 (apccs #612): say what it is, and the small ones.
-  el("say-lawyer-go").addEventListener("click", async () => {
+  on(el("say-lawyer-go"), async () => {
     const view = await workspace("say_lawyer", {});
     const box = el("say-lawyer");
     box.replaceChildren();
@@ -1455,16 +1464,16 @@
     }
     box.append(node("p", view.note));
   });
-  el("say-trust-go").addEventListener("click", async () => {
+  on(el("say-trust-go"), async () => {
     const view = await workspace("say_trust", {entry_id: el("say-trust-id").value});
     el("say-trust").textContent = (view.checks || []).map(c => c.check + " " + c.answer).join("\n") + "\n" + view.rule;
   });
-  el("say-feedback-go").addEventListener("click", async () => {
+  on(el("say-feedback-go"), async () => {
     const view = await workspace("say_feedback", {text: el("say-feedback").value, names: el("say-feedback-names").value, terms: el("say-feedback-terms").value});
     el("say-feedback-preview").textContent = view.send_text + "\n\n" + view.note;
   });
   loadPackageInfo();
   loadProveOrder();
   loadHomeLists();
-  renderHome2b();
+  document.addEventListener("case-ready", renderHome2b);
 })();
