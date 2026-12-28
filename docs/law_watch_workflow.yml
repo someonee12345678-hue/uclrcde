@@ -1,0 +1,44 @@
+# Watch the law (B32 job 3, apccs #626, point 6).
+#
+# OWNER: this file does nothing where it sits. To switch the
+# watcher on, move it to .github/workflows/law-watch.yml when you
+# merge the watcher pull request. (The builder's route cannot
+# write into .github/workflows/ — that folder is the Owner's.)
+#
+# Once a week it downloads the official Provincial Court Family
+# Rules and Family Law Act from BC Laws, converts them with the
+# app's own converter, and compares them provision by provision
+# with the law shipped in the app. No change: the run ends green
+# and silent. One letter different: the run opens ONE issue naming
+# each changed rule with both versions, shipped and current.
+
+name: Watch the law
+
+on:
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare the shipped law with BC Laws
+        id: watch
+        run: |
+          set +e
+          python3 code/uclrcde_law_watch.py --issue-out "$RUNNER_TEMP/law_issue.txt"
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+      - name: Open an issue when the law changed
+        if: steps.watch.outputs.code == '3'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="$(head -n 1 "$RUNNER_TEMP/law_issue.txt")"
+          tail -n +3 "$RUNNER_TEMP/law_issue.txt" > "$RUNNER_TEMP/law_issue_body.md"
+          gh issue create --title "$title" --body-file "$RUNNER_TEMP/law_issue_body.md"
