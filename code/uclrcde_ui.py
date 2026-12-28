@@ -2912,3 +2912,36 @@ def _workspace(config: dict, data: dict) -> dict:
 
     return {**result, "results": packet_order.resort_results(
         data["query"], result["results"], data.get("on_date") or None)}
+
+
+# ---------------------------------------------------------------- B32 job 3: the law is inside (apccs #626)
+# Existing bytes above are unchanged. New ops: law_start (a BC
+# Provincial Court family case starts and the law, the word list,
+# the first route and the map load by themselves) and law_status
+# (when the shipped law was last compared with BC Laws). The
+# home_ask op now goes to uclrcde_home.ask_question: the shipped
+# law, a handful of database opens per question, the weak-match
+# refusal and the last-compared date on every answer. Every other
+# op goes to the previous layer unchanged.
+
+_B32J3_PREV_WORKSPACE = _workspace
+
+
+def _workspace(config: dict, data: dict) -> dict:
+    """B32 job 3 layer: law ops and the shipped-law ask box; every other op goes to the previous layer unchanged."""
+    op = data.get("op")
+    if op == "law_start":
+        import uclrcde_law as law
+
+        return law.start_family_case(
+            config["db_path"], data["case_id"], data["title"],
+            filing_role=data.get("filing_role") or "RESPONDENT")
+    if op == "law_status":
+        import uclrcde_law as law
+
+        return law.law_status(data.get("today") or None)
+    if op == "home_ask":
+        import uclrcde_home as home
+
+        return home.ask_question(config["db_path"], data["case_id"], data["question"])
+    return _B32J3_PREV_WORKSPACE(config, data)
