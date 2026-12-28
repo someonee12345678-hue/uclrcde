@@ -1,9 +1,12 @@
-# The Python runtime for the on-device edition (apccs #618)
+# The Python runtime for the on-device edition (apccs #618, #625)
 
 The engine runs on the person's own device with Pyodide, pinned to one
-version: **Pyodide 314.0.8**, the version tried on 25 Dec 2026.
+version: **Pyodide 314.0.8** (Python 3.14), the version tried on
+25 Dec 2026.
 
-Four files from that version's npm package sit beside `worker.js`:
+Four files from that version's npm package sit beside `worker.js`,
+committed in this folder (apccs #625 — before that, no copy was in
+the repository and the page could not start):
 
 - `pyodide.mjs`
 - `pyodide.asm.mjs`
@@ -11,20 +14,25 @@ Four files from that version's npm package sit beside `worker.js`:
 - `pyodide-lock.json` (with its `packages` emptied — the engine needs
   no extra packages)
 
-They are **not in this repository**. Together they are about 15 MB
-unpacked (about 5 MB packed), and the machine that built this folder
-could not fetch the pinned version, so no copy is committed here and
-no fingerprint is recorded yet. Whoever hosts the page places the
-four files in this folder and runs `python3 build_web.py`, which
-records each file's SHA-256 in `pyodide-fingerprints.json`. From then
-on the worker checks every listed file's fingerprint before the
-runtime runs, and refuses a file that does not match.
+Each file's SHA-256 is recorded in `pyodide-fingerprints.json` and
+matches the table in apccs #625. Before the runtime runs, the worker
+hashes every one of these files and refuses any that does not match
+its fingerprint; a missing file stops the page with the file's name,
+never silence.
 
 Python's own library does not travel as the runtime's archive: it
-travels as readable text in `python.json` (the library files the
-engine really imports, listed by `build_web.py`), and the worker puts
-it together on the device, so anyone can inspect exactly what runs.
-The engine's own files travel the same way in `engine.json`.
+travels as readable text in `python.json` and its continuation
+parts (`python2.json`, `python3.json` — one file holding the whole
+library is bigger than the repository's own push route will carry,
+so it travels split; `version.json` names every part), and the
+worker puts it together on the device, so anyone can inspect
+exactly what runs.
+The text comes from that same package's own `python_stdlib.zip`
+(committed beside `build_web.py`); `build_web.py` takes the files
+the engine really imports out of that archive — never from the
+build machine's Python, which is a different Python. The engine's
+own files travel the same way in `engine.json`, and the app's
+screens in `ui.json`.
 
 Measured on 25 Dec 2026 (from the issue): download about 5 MB packed;
 engine ready in about 3 seconds on a computer, 15–21 seconds on a
@@ -32,4 +40,5 @@ weak phone simulated six times slower; 3,000 typed pages taken in in
 3 seconds (28 on the weak phone); one search about 0.4 seconds
 (3.3 on the weak phone); memory about 136 MB. Those numbers were the
 issue's, measured before this folder existed; they are NOT CHECKED
-against this build.
+against this build. This build's own start time and download size
+are measured by the door test and posted on apccs #625.

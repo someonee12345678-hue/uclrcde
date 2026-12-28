@@ -5,20 +5,45 @@
 const FILES = [
  "PYODIDE.md",
  "app.js",
+ "app2.css",
+ "app2.js",
+ "bridge.js",
  "casefile.js",
  "engine.json",
  "front.js",
+ "icon.svg",
  "index.html",
+ "keys.html",
+ "keys.js",
  "laws.json",
+ "manifest.webmanifest",
  "pyodide-fingerprints.json",
+ "pyodide-lock.json",
+ "pyodide.asm.mjs",
+ "pyodide.asm.wasm",
+ "pyodide.mjs",
  "python.json",
+ "python2.json",
+ "python3.json",
+ "screen_creator.js",
+ "screen_forms.js",
+ "screen_guide.js",
+ "screen_review.js",
+ "screen_route.js",
+ "style.css",
+ "ui.json",
+ "vault.html",
+ "vault.js",
  "version.json",
  "words.txt",
  "worker.js"
 ];
-const CACHE = 'uclrcde-web-v1';
+// "./" is the address people open; it is cached too, on top of
+// the file list above (apccs #625).
+const ALSO = ["./"];
+const CACHE = 'uclrcde-web-v2';
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.concat(ALSO))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => { e.waitUntil(self.clients.claim()); });
 self.addEventListener('fetch', e => {

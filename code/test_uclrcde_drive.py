@@ -275,5 +275,49 @@ class DrivePageTests(unittest.TestCase):
             self.assertEqual(status, 400, bad)
 
 
+class UclrcdeBatch32Tests(unittest.TestCase):
+    """apccs #625: a drive folder on the same phone is refused."""
+
+    @classmethod
+    def setUpClass(cls):
+        print("Canary check: T = W -> compass")
+
+    def test_625_a_folder_inside_the_app_is_refused(self) -> None:
+        import uclrcde_drive as drive
+
+        root = Path(tempfile.mkdtemp(prefix="b32-app-"))
+        with self.assertRaises(ValueError) as caught:
+            drive.make_drive(str(root / "case.sqlite3"),
+                             str(root / "my USB stick"), WORDS,
+                             app_root=root)
+        self.assertIn("DR_SAME_PHONE", str(caught.exception))
+        self.assertIn("on this phone", str(caught.exception))
+        self.assertFalse((root / "my USB stick").exists(),
+                         "nothing may be written before the refusal")
+
+    def test_625_the_app_folder_itself_is_refused(self) -> None:
+        import uclrcde_drive as drive
+
+        root = Path(tempfile.mkdtemp(prefix="b32-app-"))
+        with self.assertRaises(ValueError) as caught:
+            drive.make_drive(str(root / "case.sqlite3"), str(root),
+                             WORDS, app_root=root)
+        self.assertIn("DR_SAME_PHONE", str(caught.exception))
+
+    def test_625_a_folder_outside_the_app_is_not_refused_for_this_reason(self) -> None:
+        import uclrcde_drive as drive
+
+        root = Path(tempfile.mkdtemp(prefix="b32-app-"))
+        stick = Path(tempfile.mkdtemp(prefix="b32-stick-"))
+        try:
+            drive.make_drive(str(root / "case.sqlite3"), str(stick),
+                             WORDS, app_root=root)
+        except ValueError as error:
+            self.assertNotIn("DR_SAME_PHONE", str(error),
+                             "an outside folder must not hit the same-phone refusal")
+        except Exception:
+            pass  # the seal may fail closed without the binding; that is a different, older rule
+
+
 if __name__ == "__main__":
     unittest.main()

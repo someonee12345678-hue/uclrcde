@@ -1,7 +1,12 @@
 {
  "built": "2026-12-28",
- "engine_fingerprint": "81c2ce0b87b9b515f48b9f5e91bcbe02c0c7938d175f5aa61384bc2ca63f01ef",
- "engine_files": 138,
- "python_files": 187,
- "python": "3.12"
+ "engine_fingerprint": "e6bc4e8f17f06fad1e2823484f7f268196a22eec9f3a3b3b9cbdc2812ebd4d42",
+ "engine_files": 139,
+ "python_files": 501,
+ "python_parts": [
+  "python.json",
+  "python2.json",
+  "python3.json"
+ ],
+ "python": "3.14"
 }

@@ -1,86 +1,418 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Legal workspace — on your own device</title>
+<title>UCLRCDE legal workspace</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="app2.css">
 <style>
-  body { font-family: system-ui, sans-serif; margin: 1em; max-width: 44em; }
-  button, input { font-size: 1em; min-height: 48px; }
-  #progress { white-space: pre-wrap; }
-  .saved { color: #333; }
-  :root { color-scheme: light dark; }
   .btn { display: flex; align-items: center; justify-content: center; text-align: center; min-height: 56px; width: 100%; padding: 8px 18px; border-radius: 14px; border: 2px solid #111; background: #0a4fe0; color: #fff; font-weight: 600; font-size: 18px; margin: 10px 0 0; text-decoration: none; cursor: pointer; }
   .btn.o { background: none; color: inherit; }
   .ask { background: #ffb400; color: #1c1400; border-radius: 18px; padding: 18px; margin-bottom: 22px; }
   .ask .btn { background: #1c1400; color: #fff; border-color: #1c1400; }
   .ask .btn.o { background: none; color: #1c1400; }
-  .ask textarea, .ask input { width: 100%; min-height: 52px; border: 2px solid #1c1400; border-radius: 12px; background: #fff; color: #111; padding: 10px 12px; }
-  .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-  .done { list-style: none; margin: 0; padding: 0; }
-  .done li { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; padding: 10px 0; border-top: 1px solid #999; }
-  .facts label { display: block; font-weight: 600; margin-top: 10px; }
-  .facts input { display: block; width: 100%; min-height: 48px; padding: 10px 12px; }
-  .facts .bad input { border-color: #c81912; }
-  .red { color: #c81912; font-weight: 600; }
+  .saved { color: #333; }
   .note { color: #555; font-size: 14.5px; }
-  .law { border-left: 6px solid #0a4fe0; padding: 2px 0 2px 14px; margin: 10px 0; }
-  .law q { quotes: none; display: block; overflow-wrap: anywhere; }
-  .say { font-size: 20px; line-height: 1.4; font-weight: 500; margin: 16px 0 6px; }
-  .stopped { border-left: 6px solid #c81912; padding: 2px 0 2px 14px; }
-  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-  .chips button { min-height: 44px; border-radius: 22px; padding: 4px 16px; }
-  #q { width: 100%; min-height: 96px; font-size: 18px; padding: 12px 14px; }
-  nav { position: sticky; bottom: 0; background: Canvas; border-top: 1px solid #999; padding: 10px 0; }
-  nav .w { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; max-width: 620px; margin-inline: auto; }
-  nav button { min-height: 52px; border-radius: 14px; font-weight: 600; }
-  nav button[aria-current="page"] { background: #111; color: #fff; }
-  .w { max-width: 620px; margin-inline: auto; }
-  section { border-top: 3px solid #111; padding: 16px 0 20px; }
-  section.first { border: 0; padding-top: 0; }
+  #lock { border: 3px solid #111; border-radius: 18px; padding: 18px; margin-bottom: 22px; }
+  #lock input { width: 100%; min-height: 52px; font-size: 18px; padding: 10px 12px; }
+  #lock-error { color: #c81912; font-weight: 600; }
+  #weather { font-family: system-ui, sans-serif; }
 </style>
+<script src="bridge.js"></script>
+<script defer src="app2.js"></script>
 </head>
 <body>
-<h1>Legal workspace</h1>
+<div id="weather" hidden>
+<h1>Weather</h1>
+<p><strong>Burnaby</strong> — Today: light rain, high 9&deg;, low 5&deg;. Wind southwest 15 km/h.</p>
+<p>Tonight: cloudy, low 4&deg;. Tomorrow: a mix of sun and cloud, high 11&deg;. Wednesday: rain, high 8&deg;.</p>
+<p class="note">This page is on this device. Nothing was fetched to show it.</p>
+</div>
+<div class="ask" id="safety">
+<h2>Safety comes first</h2>
+<p>Is anyone in danger right now, or could a child be taken away? If it is happening now, call 911.</p>
+<p>VictimLinkBC: call or text 1-800-563-0808, any time.</p>
+<button class="btn" id="safe-yes">We&rsquo;re safe. Keep going</button>
+</div>
+<noscript><p><strong>This page can’t run without JavaScript.</strong> A person can help: call or text Family Law in BC at 1-855-875-8867, Monday to Friday, 11 to 2. In danger now? Call 911.</p></noscript>
 <p id="madeup"><strong>Made-up cases only, for now.</strong> Do not put a real case in yet.</p>
+<nav aria-label="Main"><button class="btn o" data-v="papers">My papers</button><button class="btn o" data-v="ask">Ask</button></nav>
 <p>Everything on this page runs on your own phone or computer. Nothing is sent anywhere. There is no server and nothing to install.</p>
-<p class="saved">Engine version: <span id="version">…</span></p>
+<p class="saved">Engine version: <span id="version">&hellip;</span></p>
 <p class="saved" id="saved">Your case was last saved: never yet, on this device.</p>
 <div id="iphone" hidden>
   <h2>On an iPhone, do this first</h2>
   <p>Safari erases a site's storage after seven days without a visit, unless the page is on your Home Screen. To keep your case safe:</p>
   <ol>
     <li>Tap the Share button (the square with an arrow pointing up).</li>
-    <li>Tap “Add to Home Screen”.</li>
+    <li>Tap &ldquo;Add to Home Screen&rdquo;.</li>
     <li>Open the page from that new icon from now on.</li>
   </ol>
 </div>
-<noscript><p><strong>This page can’t run without JavaScript.</strong> A person can help: call or text Family Law in BC at 1-855-875-8867, Monday to Friday, 11 to 2. In danger now? Call 911.</p></noscript>
-<p class="saved" id="loadprogress" role="status">The law is loading behind this screen…</p>
-<div id="papers"></div>
-<div id="ask" hidden></div>
-<nav aria-label="Main"><div class="w"><button data-v="papers">My papers</button><button data-v="ask">Ask</button></div></nav>
-<button id="start">Start the engine</button>
-<pre id="progress" role="status"></pre>
-<h2>Search your papers</h2>
-<label for="q">Words to look for</label>
-<input id="q" autocomplete="off">
-<button id="search" disabled>Search</button>
-<pre id="found"></pre>
+<button class="btn o" id="leave">Leave now</button>
+<div id="leave-confirm" hidden>
+  <p><strong>Leave now</strong> locks your case and replaces this page with an ordinary weather page. Plainly: your browser's history can still show that you visited this page. Only you can clear that, in the browser's own history screen.</p>
+  <button class="btn" id="leave-go">Leave now</button>
+  <button class="btn o" id="leave-stay">Stay</button>
+</div>
+<div id="lock" hidden>
+  <h2 id="lock-title">Pick a passphrase</h2>
+  <p id="lock-text"></p>
+  <label for="pass">Passphrase</label>
+  <input id="pass" type="password" autocomplete="off">
+  <button class="btn" id="lock-go">Start</button>
+  <p id="lock-error" role="alert"></p>
+</div>
+<section id="casefile">
 <h2>Your case file</h2>
-<p>One file holds the whole case, locked with a passphrase only you know, using this browser's own encryption. Save it after every working session — it is your backup, and it moves your case to a new phone or computer. No passphrase, no way back.</p>
-<label for="pass">Passphrase for the case file</label>
-<input id="pass" type="password" autocomplete="off">
-<button id="save" disabled>Save my case file</button>
-<label for="open">Open a saved case file</label>
-<input id="open" type="file">
+<p>One file holds the whole case, locked with your passphrase, using this browser's own encryption. Save it after every working session &mdash; it is your backup, and it moves your case to a new phone or computer. No passphrase, no way back.</p>
+<button class="btn" id="save-file">Save my case file</button>
+<label for="file-pass">Passphrase for a case file you open</label>
+<input id="file-pass" type="password" autocomplete="off">
+<label for="open-file">Open a saved case file</label>
+<input id="open-file" type="file">
 <pre id="caseout" role="status"></pre>
-<button id="delete">Delete my case from this device</button>
-<h2>Reminders</h2>
-<p>This page cannot send reminders by itself. Put the next date in your own calendar instead:</p>
-<button id="ics" disabled>Add the next date to my calendar (.ics)</button>
+<button class="btn o" id="delete-case">Delete my case from this device</button>
+<div id="delete-confirm" hidden>
+  <p><strong>Delete means gone.</strong> Your case's name, its court file number and its answers are wiped from this browser. A case file you saved somewhere else is not touched.</p>
+  <button class="btn" id="delete-go">Delete my case</button>
+  <button class="btn o" id="delete-stay">Keep it</button>
+</div>
+</section>
+<section id="practice">
+<h2>The practice paper</h2>
+<p>A made-up court paper, and its recorded reading. No AI reads it. Try the shape of the thing before a real paper is in front of you.</p>
+<button class="btn o" id="prac-go">Use the practice paper</button>
+<div id="prac-view" hidden></div>
+</section>
+<section id="foolit">
+<h2>Try to fool it</h2>
+<p>These buttons hand the checker a bad answer, the way an AI sometimes does. Plain code decides whether an answer may be shown. No AI is used here.</p>
+<div id="fool-buttons"></div>
+<p id="fo-out" aria-live="polite"></p>
+</section>
+
+<header><h1>Legal workspace</h1>
+<details><summary>Information, not legal advice</summary>
+<p id="notice">Notice: this is procedural legal information, not legal advice. Check every step and deadline against the court's own rules, and speak to a lawyer, duty counsel or legal aid where you can.</p>
+</details>
+<label for="matter">Working on</label><select id="matter"></select>
+<p class="advanced" id="identifier"></p></header>
+<p role="alert" id="error"></p>
+<main>
+<section id="Collect">
+<h1>Collect</h1>
+<div id="askbox">
+<p class="ai-label">This is AI. It is not a second opinion, and it is not a qualified one.</p>
+<h2>Ask in your own words</h2>
+<p>Type your question the way you would say it. The app turns your words into the law's words and shows the rule in its own words. A match is shown as not checked until a person certifies it.</p>
+<label for="home-q">Your question</label><input id="home-q" maxlength="300" autocomplete="off">
+<button id="home-ask-go">Ask</button>
+<div id="home-answers"></div>
+</div>
+<div id="wordlist">
+<h2>Court words</h2>
+<p>Tap a word to see what it means. The meanings are the app's plain words, NOT CHECKED against the court's own glossary, which is named on each word.</p>
+<div id="home-glossary"></div>
+</div>
+<div id="whoswho">
+<h2>Who's who</h2>
+<div id="home-whos"></div>
+</div>
+<div id="youarehere">
+<h2>Your case</h2>
+<div id="home-overview"></div>
+<div id="home-cases"></div>
+<h3>Restart file</h3>
+<p>One file that restarts this case in any chat or on a new phone: facts with their status, papers, your stop on the map and open questions.</p>
+<button id="home-restart-go">Make the restart file</button>
+<pre id="home-restart"></pre>
+</div>
+<div id="chatcheck">
+<h2>Before a chat gets too long</h2>
+<p>Paste what you have copied into the current chat. If it is getting long, the app warns you, says what will be forgotten first, and hands you a fresh packet &mdash; rules first, question last.</p>
+<label for="home-chat">What you copied into the chat</label><textarea id="home-chat" rows="4"></textarea>
+<label for="home-chat-q">Your question</label><input id="home-chat-q" maxlength="300" autocomplete="off">
+<button id="home-chat-go">Check the chat</button>
+<div id="home-chat-out"></div>
+</div>
+<div id="research">
+<h2>Research branches</h2>
+<p>A side note can become a research branch. When the branch comes back, it returns as one finding with its source.</p>
+<label for="home-note">Side note</label><input id="home-note" maxlength="300" autocomplete="off">
+<button id="home-branch-go">Start a research branch</button>
+<label for="home-branch-id">Branch</label><input id="home-branch-id" maxlength="40" autocomplete="off">
+<label for="home-finding">Finding</label><input id="home-finding" maxlength="300" autocomplete="off">
+<label for="home-source">Source</label><input id="home-source" maxlength="300" autocomplete="off">
+<button id="home-finish-go">Bring the branch back</button>
+<div id="home-findings"></div>
+</div>
+<div id="provebox">
+<h2>What do I have to prove?</h2>
+<p>One question at a time. One order at a time. The court's own wording for an order comes from its Family orders picklist; that wording is not in the stored data, so it is shown as NOT CHECKED, never made up. The law is opened from a locked document on this phone, not typed. Each split is NOT CHECKED until a lawyer signs it for that section. This screen never says a line is won, strong or weak — only no proof yet, one source, or disputed.</p>
+<div id="prove-order"></div>
+<label for="prove-order-wanted">1. What do I want? (one order)</label><input id="prove-order-wanted" maxlength="300" autocomplete="off">
+<label for="prove-doc">2. Locked document with the law</label><input id="prove-doc" maxlength="120" autocomplete="off">
+<label for="prove-section">Section number in that document</label><input id="prove-section" maxlength="40" autocomplete="off">
+<button id="prove-start-go">Open the law and split it</button>
+<div id="prove-lines"></div>
+<label for="prove-line-id">Line (for example (a))</label><input id="prove-line-id" maxlength="20" autocomplete="off">
+<label for="prove-position">You say this line is</label><select id="prove-position"><option value="">not marked</option><option value="agreed">agreed</option><option value="disputed">disputed</option><option value="doesnt_apply">doesn't apply</option></select>
+<label for="prove-why">Why</label><input id="prove-why" maxlength="300" autocomplete="off">
+<label for="prove-fact">4. My fact for this line</label><input id="prove-fact" maxlength="300" autocomplete="off">
+<label for="prove-proof">My proof</label><input id="prove-proof" maxlength="300" autocomplete="off">
+<label for="prove-proof-kind">That proof is</label><select id="prove-proof-kind"><option value="">not set</option><option value="first-hand">first-hand</option><option value="document">a document</option><option value="somebody else said">something somebody else said</option></select>
+<label for="prove-witness">Who can say it first-hand</label><input id="prove-witness" maxlength="300" autocomplete="off">
+<label for="prove-other">The other side's best answer</label><input id="prove-other" maxlength="300" autocomplete="off">
+<button id="prove-entry-go">Save this line</button>
+<label for="prove-suggest">A suggestion: a fact of yours that fits this line (checked word for word)</label><input id="prove-suggest" maxlength="300" autocomplete="off">
+<button id="prove-suggest-go">Check the suggestion</button>
+<div id="prove-suggest-out"></div>
+<h3>Bad facts</h3>
+<label for="prove-bad-what">A fact that looks bad: what it is</label><input id="prove-bad-what" maxlength="300" autocomplete="off">
+<label for="prove-bad-says">What you say about it</label><input id="prove-bad-says" maxlength="300" autocomplete="off">
+<button id="prove-bad-go">Record the bad fact</button>
+<button id="prove-nobad-go">There are no bad facts</button>
+<div id="prove-holes"></div>
+<button id="prove-print-go">Show the printable sheet</button>
+<pre id="prove-print"></pre>
+</div>
+<div id="answerbox">
+<p class="ai-label">This is AI. It is not a second opinion, and it is not a qualified one.</p>
+<h2>Answer their paper, one point at a time</h2>
+<p>Their paragraph goes at the top, one at a time. First write the other side's best answer — the app asks for it first. Then say whether you agree, disagree, don't know, or agree with part of it; which line from "What do I have to prove?" it touches; your answer; and your proof. "They say one thing and a paper says another" is written down as two facts with two sources — never as "they lied". Their claims about the law are checked against the locked text only: found and the same, found and different, or not found.</p>
+<label for="answer-title">Whose paper is this?</label><input id="answer-title" maxlength="200" autocomplete="off">
+<label for="answer-paragraphs">Their paper, one paragraph per line</label><textarea id="answer-paragraphs" rows="6" maxlength="8000"></textarea>
+<button id="answer-start-go">Open their paper (uses the prove sheet above)</button>
+<div id="answer-points"></div>
+<label for="answer-n">Paragraph number</label><input id="answer-n" maxlength="4" autocomplete="off">
+<label for="answer-best">The other side's best answer (write this first)</label><input id="answer-best" maxlength="300" autocomplete="off">
+<label for="answer-position">You say this point is</label><select id="answer-position"><option value="">not marked</option><option value="agree">agreed</option><option value="disagree">disagreed</option><option value="dont_know">don't know</option><option value="partly">part of it</option></select>
+<label for="answer-line">Which line from the prove sheet it touches (for example (a))</label><input id="answer-line" maxlength="20" autocomplete="off">
+<label for="answer-answer">My answer</label><input id="answer-answer" maxlength="300" autocomplete="off">
+<label for="answer-proof">My proof</label><input id="answer-proof" maxlength="300" autocomplete="off">
+<button id="answer-point-go">Save this point</button>
+<h3>They say one thing, a paper says another</h3>
+<label for="answer-they-say">They say</label><input id="answer-they-say" maxlength="300" autocomplete="off">
+<label for="answer-they-source">Where that comes from</label><input id="answer-they-source" maxlength="300" autocomplete="off">
+<label for="answer-paper-says">This paper says</label><input id="answer-paper-says" maxlength="300" autocomplete="off">
+<label for="answer-paper-source">Which paper, and where in it</label><input id="answer-paper-source" maxlength="300" autocomplete="off">
+<button id="answer-conflict-go">Record both, with their sources</button>
+<h3>Check what they say the law is</h3>
+<label for="answer-claim">Their claim about the law, in their words</label><input id="answer-claim" maxlength="300" autocomplete="off">
+<label for="answer-claim-doc">Locked document with the law</label><input id="answer-claim-doc" maxlength="120" autocomplete="off">
+<label for="answer-claim-section">Section number in that document</label><input id="answer-claim-section" maxlength="40" autocomplete="off">
+<button id="answer-law-go">Check it against the locked text</button>
+<div id="answer-law-out"></div>
+<button id="answer-build-go">Build the short response</button>
+<pre id="answer-print"></pre>
+</div>
+<div id="proofbox">
+<h2>Does this count?</h2>
+<p>Five plain questions for each piece of proof. Your answers are kept beside the paper. What you get back is a flag and the page it came from — never a ruling. Only a judge can say whether a piece of proof counts.</p>
+<div id="proof-sources"></div>
+<label for="proof-title">What is it? (for example: a letter from my mother)</label><input id="proof-title" maxlength="200" autocomplete="off">
+<label for="proof-kind">What kind of proof is it?</label><select id="proof-kind"><option value="text messages">text messages</option><option value="photo">photo</option><option value="recording">recording</option><option value="letter">letter</option><option value="document">document</option><option value="note">note</option><option value="social media post">social media post</option><option value="other">other</option></select>
+<label for="proof-made-by">1. Who made it?</label><input id="proof-made-by" maxlength="200" autocomplete="off">
+<label for="proof-made-on">And when?</label><input id="proof-made-on" maxlength="120" autocomplete="off">
+<label for="proof-saw">2. Who saw it happen?</label><input id="proof-saw" maxlength="200" autocomplete="off">
+<label for="proof-come">Can they come to court?</label><select id="proof-come"><option value="">not answered</option><option value="yes">yes</option><option value="no">no</option></select>
+<label for="proof-line">3. Which line from "What do I have to prove?" is it for? (for example (a); uses the prove sheet above)</label><input id="proof-line" maxlength="20" autocomplete="off">
+<label for="proof-whole">4. Is it the whole thing? A conversation goes in complete, not in pieces.</label><select id="proof-whole"><option value="">not answered</option><option value="yes">yes, the whole thing</option><option value="no">no, only part of it</option></select>
+<label for="proof-factop">5. Is it a fact or an opinion?</label><select id="proof-factop"><option value="">not answered</option><option value="fact">a fact</option><option value="opinion">an opinion</option></select>
+<button id="proof-record-go">Keep the answers and show the flags</button>
+<div id="proof-items"></div>
+</div>
+<div id="packagebox">
+<h2>The package: affidavit, exhibits and page numbers</h2>
+<p>One finished package from the facts on your prove sheet: the affidavit (one fact to a paragraph, first person), the exhibits lettered in the order the affidavit mentions them, page numbers through the whole package, and one "Ready to hand in?" list. The app never signs, swears, files or sends anything. The registry has the last word.</p>
+<div id="package-sources"></div>
+<label for="package-name">Your full name (as it goes on the affidavit)</label><input id="package-name" maxlength="200" autocomplete="off">
+<label for="package-address">Your address</label><input id="package-address" maxlength="300" autocomplete="off">
+<label for="package-occupation">Your occupation</label><input id="package-occupation" maxlength="200" autocomplete="off">
+<label for="package-relationship">How are you connected to the parties? (for example: the applicant)</label><input id="package-relationship" maxlength="200" autocomplete="off">
+<button id="package-start-go">Start the package (uses the prove sheet above)</button>
+<label for="package-fact">A fact from your prove sheet, word for word</label><input id="package-fact" maxlength="600" autocomplete="off">
+<label for="package-fact-source">Whose fact is it?</label><select id="package-fact-source"><option value="first-hand">my own fact — I know it first-hand</option><option value="somebody else">somebody else told me</option></select>
+<label for="package-source-name">If somebody else: who told you?</label><input id="package-source-name" maxlength="200" autocomplete="off">
+<label for="package-belief">And why do you believe it?</label><input id="package-belief" maxlength="400" autocomplete="off">
+<label for="package-fact-exhibit">Does this fact point to a piece of proof above? (its number in "Does this count?", blank for none)</label><input id="package-fact-exhibit" maxlength="10" autocomplete="off">
+<button id="package-fact-go">Add the fact to the affidavit</button>
+<label for="package-exhibit-item">Exhibit: the number of a piece of proof above</label><input id="package-exhibit-item" maxlength="10" autocomplete="off">
+<label for="package-exhibit-pages">How many pages is the printed exhibit?</label><input id="package-exhibit-pages" maxlength="4" autocomplete="off">
+<button id="package-exhibit-go">Add the exhibit to the package</button>
+<label for="package-affidavit-pages">Pages in the printed affidavit, counting this index</label><input id="package-affidavit-pages" maxlength="4" autocomplete="off">
+<button id="package-build-go">Build the package and read it back</button>
+<div id="package-view"></div>
+<label for="package-recipients">Who gets a copy? (one per line)</label><textarea id="package-recipients" rows="3"></textarea>
+<label><input type="checkbox" id="package-tick-signed"> I signed it in front of a commissioner for taking affidavits</label>
+<label><input type="checkbox" id="package-tick-copies"> I made enough copies for everyone on the list, and one for me</label>
+<label><input type="checkbox" id="package-tick-proof"> I have proof that they got it (how and when each copy was delivered)</label>
+<button id="package-checklist-go">Check the "Ready to hand in?" list</button>
+<pre id="package-checklist"></pre>
+</div>
+<div id="prepbox">
+<p class="ai-label">This is AI. It is not a second opinion, and it is not a qualified one.</p>
+<h2>Be ready for anything that could happen</h2>
+<p>Preparation cards for before the hearing, in the room, and after. This is not a live helper: nothing here is for use in a courtroom. What goes into the room is paper — the print below. The top of every card says: <strong>This may never happen.</strong> Every card stays NOT CHECKED until a lawyer signs it.</p>
+<div id="prep-sources"></div>
+<label><input type="checkbox" id="prep-fit-only"> Show me only what fits my case (the rest is hidden, never deleted)</label>
+<button id="prep-load-go">Show the preparation cards</button>
+<div id="prep-cards"></div>
+<h3>Practise</h3>
+<p>One fair, hard question at a time. The answer is checked against your confirmed facts and what does not match is named. Your answer is never kept, and no mark is given.</p>
+<label for="prep-question">A question a judge might ask</label><select id="prep-question"></select>
+<label for="prep-answer">Your answer (written, or spoken and typed in)</label><textarea id="prep-answer" rows="4"></textarea>
+<button id="prep-practice-go">Check my answer against my facts</button>
+<pre id="prep-practice-result"></pre>
+<h3>Using AI in court — read this before anything is printed</h3>
+<p>Lawyers and litigants must disclose the extent of their use of AI when asked by the judge or judicial justice. The court suggests saying so anyway. A line you can use: “I used an AI program to help me prepare. I checked its work against the court's own rules and the papers in my case.” (Provincial Court of British Columbia, “Courtroom procedures, conduct and customs”, checked 2026-12-26.)</p>
+<h3>The print for the room</h3>
+<p>Page 1: the order you want, three to five points, where each paper is, your own words for the cards you picked, and the best point on the other side. Page 2: the court's own rules for the room.</p>
+<label for="prep-order-wanted">The order I am asking for</label><textarea id="prep-order-wanted" rows="2"></textarea>
+<label for="prep-points">My points (one per line, three to five)</label><textarea id="prep-points" rows="5"></textarea>
+<label for="prep-papers">Where each paper is (one per line)</label><textarea id="prep-papers" rows="4"></textarea>
+<label for="prep-other-best">The best point on the other side</label><textarea id="prep-other-best" rows="2"></textarea>
+<button id="prep-print-go">Build the two pages</button>
+<pre id="prep-print-page1"></pre>
+<pre id="prep-print-page2"></pre>
+<h3>After: notes and the order</h3>
+<label for="prep-note-words">What was said (the exact words, or from memory)</label><textarea id="prep-note-words" rows="3"></textarea>
+<label for="prep-note-saidby">Who said it</label><input id="prep-note-saidby" maxlength="200" autocomplete="off">
+<label for="prep-note-decided">What was decided</label><textarea id="prep-note-decided" rows="2"></textarea>
+<label><input type="checkbox" id="prep-note-memory"> Those words are from memory, not exact</label>
+<button id="prep-note-go">Keep this note</button>
+<label for="prep-order-says">The order: what it says</label><textarea id="prep-order-says" rows="3"></textarea>
+<label for="prep-order-from">From when it runs</label><input id="prep-order-from" maxlength="200" autocomplete="off">
+<label for="prep-order-dates">Each date in the order, and where the date comes from (one per line: date | where it comes from)</label><textarea id="prep-order-dates" rows="3"></textarea>
+<button id="prep-order-go">Keep the order note</button>
+<button id="prep-after-go">Show my after notes</button>
+<pre id="prep-after-view"></pre>
+<h3>Words to know before the day</h3>
+<div id="prep-words"></div>
+</div>
+<div id="drivebox">
+<h2>One drive that brings everything back</h2>
+<p>An SD card or USB stick with the app at one exact version, the library, the locked law, every case with its originals and history, and your settings — plus a plain page on the drive that says what to do. Everything except that page is sealed with the same tool as your cases. No password, key or account goes on the drive. Your recovery words stay on paper, somewhere else: no words, no way back.</p>
+<label for="drive-dir">Drive folder (the SD card or USB stick)</label><input id="drive-dir" maxlength="400" autocomplete="off">
+<label for="drive-words">Recovery words (never stored)</label><input id="drive-words" type="password" maxlength="400" autocomplete="off">
+<button id="drive-status-go">Is my drive ready?</button>
+<pre id="drive-status"></pre>
+<button id="drive-make-go">Make the drive</button>
+<pre id="drive-make-result"></pre>
+<h3>Bring it back</h3>
+<p>Into an empty workspace, with no internet. Damaged cases are named and left out — never brought back half whole.</p>
+<label for="drive-target">New workspace file to bring everything back into</label><input id="drive-target" maxlength="400" autocomplete="off">
+<button id="drive-restore-go">Bring everything back</button>
+<pre id="drive-restore-result"></pre>
+<div id="saybox">
+<h2>Say what it is</h2>
+<p class="ai-label">This is AI. It is not a second opinion, and it is not a qualified one.</p>
+<p>When a checker program objects, this app says “Another AI program disagrees.” It never says a person reviewed or approved the work.</p>
+<h3>When do I need a lawyer?</h3>
+<button id="say-lawyer-go">Show the list</button>
+<div id="say-lawyer"></div>
+<h3>Can I trust this website?</h3>
+<p>Four checks: is it about BC, who wrote it, are they qualified, and what is its date. Pick a library entry to run them on what is stored about it.</p>
+<label for="say-trust-id">Library entry id</label><input id="say-trust-id" maxlength="100" autocomplete="off">
+<button id="say-trust-go">Run the four checks</button>
+<pre id="say-trust"></pre>
+<h3>Feedback</h3>
+<p>Names and numbers are taken out first, and you see exactly what will be sent. Nothing is sent until you say so — this button only shows the preview.</p>
+<label for="say-feedback">Your feedback</label><textarea id="say-feedback" rows="4" maxlength="4000"></textarea>
+<label for="say-feedback-names">Names to take out (one per line)</label><textarea id="say-feedback-names" rows="2" maxlength="1000"></textarea>
+<label for="say-feedback-terms">Numbers to take out, like a court file number (one per line)</label><textarea id="say-feedback-terms" rows="2" maxlength="1000"></textarea>
+<button id="say-feedback-go">Show me exactly what will be sent</button>
+<pre id="say-feedback-preview"></pre>
+<h3>Translation</h3>
+<p>A translation is always a DRAFT, with the English beside it. The English is what counts. No translated text goes into a document for the court without a person who speaks both languages checking it.</p>
+</div>
+<form id="newcase">
+<h2>Start a practice case</h2>
+<p>Practice mode: use made-up details only. The matter ID is made for you; you never type one.</p>
+<label for="newcase-title">Case title</label><input id="newcase-title" maxlength="120" autocomplete="off">
+<label for="newcase-province">Province or territory</label><select id="newcase-province">
+<option value="BC">British Columbia</option><option value="AB">Alberta</option><option value="SK">Saskatchewan</option><option value="MB">Manitoba</option><option value="ON">Ontario</option><option value="QC">Quebec</option><option value="NB">New Brunswick</option><option value="NS">Nova Scotia</option><option value="PE">Prince Edward Island</option><option value="NL">Newfoundland and Labrador</option><option value="YT">Yukon</option><option value="NT">Northwest Territories</option><option value="NU">Nunavut</option><option value="FEDERAL">Federal</option></select>
+<label for="newcase-court">Court level</label><select id="newcase-court">
+<option>Provincial</option><option>Supreme</option><option>Court of Appeal</option><option>Small Claims</option><option>Tribunal</option><option>Federal Court</option></select>
+<label for="newcase-role">Your role</label><select id="newcase-role">
+<option value="APPLICANT">Applicant</option><option value="RESPONDENT">Respondent</option><option value="PLAINTIFF">Plaintiff</option><option value="DEFENDANT">Defendant</option><option value="APPELLANT">Appellant</option><option value="CLAIMANT">Claimant</option><option value="PETITIONER">Petitioner</option></select>
+<button id="newcase-go">Start a practice case</button>
+<p id="newcase-result" role="status"></p>
+</form>
+<div id="lesson">
+<h2>Add a law, step by step</h2>
+<p>The top half is the official page. The bottom half is your pad: one small step at a time.</p>
+<label for="lesson-url">The law's own official address</label><input id="lesson-url" autocomplete="off">
+<label for="lesson-name">Rule name</label><input id="lesson-name" autocomplete="off">
+<label for="lesson-number">Rule number</label><input id="lesson-number" autocomplete="off">
+<div id="lesson-steps"></div>
+<iframe id="lesson-frame" title="Official law page" hidden></iframe>
+<p id="lesson-beside" role="status"></p>
+<label for="lesson-dateline">Date line you read on the page (for example 2026-12-01)</label><input id="lesson-dateline" autocomplete="off">
+<label for="lesson-paste">Paste the whole rule here</label><textarea id="lesson-paste" rows="5"></textarea>
+<button id="lesson-save">Check my paste and save the rule</button>
+<p id="lesson-result" role="status"></p>
+</div>
+<div id="papers">
+<h2>Add a paper</h2>
+<p>Keep the original first: the app stores the file exactly as it arrived before it reads anything.</p>
+<label for="paper-file">Choose a file (up to 25 MB)</label><input id="paper-file" type="file">
+<label for="paper-title">Plain name for it (for example: letter from the landlord)</label><input id="paper-title" autocomplete="off">
+<button id="paper-add">Add a paper</button>
+<label for="paper-paste">Or paste the words of a paper</label><textarea id="paper-paste" rows="4"></textarea>
+<button id="paper-paste-add">Add the pasted paper</button>
+<p id="paper-counts" role="status"></p>
+<div id="paper-list"></div>
+</div>
+<label for="thought">Tell us anything. Questions, facts, worries, corrections.</label>
+<textarea id="thought" maxlength="4000" rows="5"></textarea>
+<p>Stays on this device. Use your keyboard’s offline microphone to dictate.</p>
+<button id="add">Save thought</button>
+<button id="move">Move to Prepare</button>
+<p id="progress" role="status"></p><div id="notes"></div>
+<details><summary>Burner notes</summary><button id="handoff">View local handoff</button><pre id="burner"></pre></details>
+</section>
+<section id="Prepare" hidden><h1>Prepare</h1>
+<p>Review each part of your case. Open questions stay here.</p>
+<div id="parts"></div><p id="blocked"></p>
+<button id="ready" disabled>Ready to ask</button></section>
+<section id="Ask" hidden><h1>Ask</h1>
+<p id="gate">Confirm your case in Prepare first.</p>
+<fieldset id="askFields" disabled>
+<label for="phrase">Exact words from locked sources, one phrase per line</label>
+<textarea id="phrase"></textarea>
+<label for="question">Your question</label><textarea id="question"></textarea>
+<button id="preview">Preview packet</button>
+<div id="packet" hidden>
+<h2>What you will share</h2>
+<p>Left out of the case summary are open questions and the raw Burner log. Check for private details before copying.</p>
+<pre id="exact"></pre>
+<button id="copy">Copy for manual sending</button><p id="copied" role="status"></p>
+<div id="quotes"></div>
+<label for="reply">Paste the JSON answer</label><textarea id="reply"></textarea>
+<label for="reply2">Paste the second answer</label><textarea id="reply2"></textarea>
+<button id="check">Check answer</button><article id="answer"></article>
+</div></fieldset>
+<button id="follow">Collect a follow-up</button></section>
+<section id="Steps" hidden><h1>Steps</h1>
+<p>You are responsible for your own dates</p>
+<label for="stepmap">Procedure map</label><select id="stepmap"></select>
+<label for="stepstep">Step</label><select id="stepstep"></select>
+<label for="stepdoc">Locked document</label><select id="stepdoc"></select>
+<p>Pick from the lists. The codes behind them stay under Advanced.</p>
+<div id="courtcards"></div>
+<div id="screens"></div></section>
+<section id="Tools" hidden><h1>Tools</h1>
+<div id="utilities"></div>
+<a href="/keys.html">Sources and free keys</a>
+<h2>Settings</h2>
+<button role="switch" aria-checked="false" id="advanced">Advanced off</button>
+<button id="large" aria-pressed="false">Large text</button>
+<p class="advanced">Matter ID appears above. Procedure map IDs are used by the court tools. Chatbot instructions appear in the packet preview.</p>
+</section></main>
+<nav aria-label="Workspace"><button aria-current="page">Collect</button><button>Prepare</button><button>Ask</button><button>Steps</button><button>Tools</button></nav>
 <script src="casefile.js"></script>
 <script src="app.js"></script>
-<script src="front.js"></script>
-</body>
-</html>
+</body></html>
