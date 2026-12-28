@@ -57,7 +57,7 @@ CODE = ROOT / "code"
 UI = ROOT / "ui"
 PYODIDE_FILES = ("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm",
                  "pyodide-lock.json")
-UI_FILES = ("app2.js", "app2.css", "screen_creator.js", "screen_forms.js",
+UI_FILES = ("app2.js", "app2.css", "plain.js", "screen_creator.js", "screen_forms.js",
             "screen_guide.js", "screen_review.js", "screen_route.js",
             "style.css", "keys.html", "keys.js", "vault.html", "vault.js",
             "icon.svg", "manifest.webmanifest")

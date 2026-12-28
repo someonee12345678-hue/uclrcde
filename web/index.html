@@ -18,8 +18,10 @@
   #lock input { width: 100%; min-height: 52px; font-size: 18px; padding: 10px 12px; }
   #lock-error { color: #c81912; font-weight: 600; }
   #weather { font-family: system-ui, sans-serif; }
+  [hidden] { display: none !important; }
 </style>
 <script src="bridge.js"></script>
+<script src="plain.js"></script>
 <script defer src="app2.js"></script>
 </head>
 <body>
@@ -38,7 +40,7 @@
 <noscript><p><strong>This page can’t run without JavaScript.</strong> A person can help: call or text Family Law in BC at 1-855-875-8867, Monday to Friday, 11 to 2. In danger now? Call 911.</p></noscript>
 <p id="madeup"><strong>Made-up cases only, for now.</strong> Do not put a real case in yet.</p>
 <nav aria-label="Main"><button class="btn o" data-v="papers">My papers</button><button class="btn o" data-v="ask">Ask</button></nav>
-<p>Everything on this page runs on your own phone or computer. Nothing is sent anywhere. There is no server and nothing to install.</p>
+<p>Everything here runs on your own phone or computer. Nothing is sent anywhere.</p>
 <p class="saved">Engine version: <span id="version">&hellip;</span></p>
 <p class="saved" id="saved">Your case was last saved: never yet, on this device.</p>
 <div id="iphone" hidden>
@@ -64,7 +66,8 @@
   <button class="btn" id="lock-go">Start</button>
   <p id="lock-error" role="alert"></p>
 </div>
-<section id="casefile">
+<section id="casefile" hidden>
+<button class="btn o back-home" type="button">Back</button>
 <h2>Your case file</h2>
 <p>One file holds the whole case, locked with your passphrase, using this browser's own encryption. Save it after every working session &mdash; it is your backup, and it moves your case to a new phone or computer. No passphrase, no way back.</p>
 <button class="btn" id="save-file">Save my case file</button>
@@ -80,19 +83,23 @@
   <button class="btn o" id="delete-stay">Keep it</button>
 </div>
 </section>
-<section id="practice">
+<section id="practice" hidden>
+<button class="btn o back-home" type="button">Back</button>
 <h2>The practice paper</h2>
 <p>A made-up court paper, and its recorded reading. No AI reads it. Try the shape of the thing before a real paper is in front of you.</p>
 <button class="btn o" id="prac-go">Use the practice paper</button>
 <div id="prac-view" hidden></div>
 </section>
-<section id="foolit">
+<section id="foolit" hidden>
+<button class="btn o back-home" type="button">Back</button>
 <h2>Try to fool it</h2>
 <p>These buttons hand the checker a bad answer, the way an AI sometimes does. Plain code decides whether an answer may be shown. No AI is used here.</p>
 <div id="fool-buttons"></div>
 <p id="fo-out" aria-live="polite"></p>
 </section>
 
+<div id="screen-app" hidden>
+<button class="btn o back-home" type="button">Back</button>
 <header><h1>Legal workspace</h1>
 <details><summary>Information, not legal advice</summary>
 <p id="notice">Notice: this is procedural legal information, not legal advice. Check every step and deadline against the court's own rules, and speak to a lawyer, duty counsel or legal aid where you can.</p>
@@ -413,6 +420,49 @@
 <p class="advanced">Matter ID appears above. Procedure map IDs are used by the court tools. Chatbot instructions appear in the packet preview.</p>
 </section></main>
 <nav aria-label="Workspace"><button aria-current="page">Collect</button><button>Prepare</button><button>Ask</button><button>Steps</button><button>Tools</button></nav>
+</div>
+
+<div id="home" hidden>
+<div id="home-doors">
+<h2>Where do you want to start?</h2>
+<button class="btn" id="door-papers" type="button">Got court papers?</button>
+<button class="btn" id="door-start" type="button">I want to start something</button>
+<button class="btn" id="door-look" type="button">Just looking</button>
+<button class="btn o" id="door-practice" type="button">Try the practice paper</button>
+<button class="btn o" id="door-more" type="button">Everything else in the app</button>
+</div>
+<div id="home-case" hidden>
+<h2>Your case</h2>
+<p id="home-next"></p>
+<p id="home-next-date"></p>
+<button class="btn" id="home-add-paper" type="button">Add a paper</button>
+<button class="btn" id="home-ask" type="button">Ask</button>
+<button class="btn" id="home-map" type="button">See the map</button>
+<button class="btn o" id="home-more" type="button">Everything else in the app</button>
+<p class="saved" id="home-law"></p>
+</div>
+</div>
+<section id="screen-intake" hidden>
+<button class="btn o back-home" type="button">Back</button>
+<h2>A few questions, one at a time</h2>
+<div id="intake-body"></div>
+</section>
+<section id="screen-stop" hidden>
+<button class="btn o back-home" type="button">Back</button>
+<h2>Your map</h2>
+<div id="stop-body"></div>
+</section>
+<section id="screen-library" hidden>
+<button class="btn o back-home" type="button">Back</button>
+<h2>Places that can help</h2>
+<p>Free places, courts, guides and people to call. The library the app carries, all of it.</p>
+<div id="library-body"></div>
+</section>
+<section id="screen-more" hidden>
+<button class="btn o back-home" type="button">Back</button>
+<h2>Everything else in the app</h2>
+<div id="more-body"></div>
+</section>
 <script src="casefile.js"></script>
 <script src="app.js"></script>
 </body></html>
