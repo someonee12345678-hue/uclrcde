@@ -1,0 +1,10 @@
+{
+ "matter": "MATTER-SYNTH-0001",
+ "person": "Jane Roe",
+ "kind": "practice case",
+ "note": "A made-up case, kept to prove that old cases open in every later version.",
+ "reply_by": "2027-01-15",
+ "papers": [
+  "a made-up paper, two pages"
+ ]
+}

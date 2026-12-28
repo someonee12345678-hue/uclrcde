@@ -1,7 +1,7 @@
 {
  "built": "2026-12-28",
- "engine_fingerprint": "41f7fd5b2a04bebf9ed548d4523ee923cf1a370f1eea5c13e18c38bffdcf7a2d",
- "engine_files": 147,
+ "engine_fingerprint": "a1e092f47e69b9bc4a445e1094508d4f3595b46fac6ea94ecc211ef0dff0dac4",
+ "engine_files": 149,
  "python_files": 501,
  "python_parts": [
   "python.json",

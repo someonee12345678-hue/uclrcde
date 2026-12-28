@@ -18,6 +18,7 @@ if ('serviceWorker' in navigator) {
 
 fetch('version.json').then(r => r.json()).then(v => {
   el('version').textContent =
+    (v.release ? 'Release ' + v.release + ' \u00b7 ' : '') +
     'Engine built ' + v.built + ' \u00b7 fingerprint ' + v.engine_fingerprint.slice(0, 12);
 }).catch(() => { el('version').textContent = 'unknown (version.json missing)'; });
 
