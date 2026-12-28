@@ -94,12 +94,14 @@
 
     button(questionBox, "Generate", generate);
     button(questionActions, "Select all", function () {
-      questionList.querySelectorAll("input.gd-pick").forEach(function (box) { box.checked = true; });
+      const boxes = questionList.querySelectorAll("input.gd-pick");
+      boxes.forEach(function (box) { box.checked = true; });
+      status.textContent = boxes.length ? "All " + boxes.length + " are picked." : "There are no questions yet. Press Generate, or add your own.";
     });
     const ownInput = field(questionActions, "gd-own", "Add your own question", "input", { type: "text", maxlength: "300" });
     button(questionActions, "Add", function () {
       const text = ownInput.value.trim();
-      if (!text) { return; }
+      if (!text) { status.textContent = "Type your question first."; return; }
       own.push(text);
       ownInput.value = "";
       drawQuestions(lastQuestions);

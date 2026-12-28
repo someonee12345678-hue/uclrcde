@@ -381,3 +381,20 @@ def route_intake(answers):
             "deadlines_that_matter": deadlines,
             "deadline_status": "NOT CHECKED",
             "confirm_dates_line": CONFIRM_DATES_LINE}
+
+
+# ---------------------------------------------------------------- B32 job 1: the route's law can be found
+# Existing bytes above are unchanged. The rule extracts were locked but never
+# put in the passage index, so "Ask in your own words" found none of them.
+
+_B32_PREV_LOAD_ROUTE = load_route
+
+
+def load_route(db_path, case_id):
+    """B32 layer: load the route as before, then index its locked law."""
+    import uclrcde_passages as passages
+
+    result = _B32_PREV_LOAD_ROUTE(db_path, case_id)
+    for doc_id in result["locked"]:
+        passages.index_document(db_path, case_id, doc_id)
+    return result
