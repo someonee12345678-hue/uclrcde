@@ -4178,3 +4178,287 @@ def build_restart_file(db_path, case_id: str, *, today: str | None = None) -> di
     finally:
         conn.close()
     return _B32_PREV_BUILD_RESTART_FILE(db_path, case_id, today=today)
+
+
+# ---------------------------------------------------------------- B32 job 3: the law is inside (apccs #626)
+# Existing bytes above are unchanged. This layer adds: more ways of
+# saying it (EXTRA_PLAIN_WORD_ENTRIES, appended — the 40 entries
+# above are not touched), a word-list loader that opens the database
+# once instead of once per term and passage, and ask_question: the
+# ask box over the shipped law (uclrcde_law), which opens the
+# database a handful of times per question instead of over a
+# thousand, refuses to show an unrelated rule when the match is
+# weak, and carries the law's last-compared date on every answer —
+# with the staleness warning first when the law has gone more than
+# 60 days without a check.
+
+EXTRA_PLAIN_WORD_ENTRIES = [
+    {"pattern": r"\bcan'?t make (my|the|that) (court )?date\b|\bcan'?t (come|get there) (to|for) court\b|\bchange (my|the) court date\b",
+     "words": 'adjourning trial date adjourn failure of party to attend court appearance orders made in absence',
+     "everyday": "can't make my court date", "targets": ['pcfr-114', 'pcfr-148', 'pcfr-149']},
+    {"pattern": r"\bignor\w* (our|the|my) (court )?order\b|\bbringing the (kids|children) back late\b|\bkids? (back|home) late\b",
+     "words": 'enforcing orders enforcement non-compliance failure to comply with order denial of parenting time',
+     "everyday": 'ignoring the order', "targets": ['fla-061', 'fla-188', 'fla-228', 'fla-230', 'fla-231', 'pcfr-135']},
+    {"pattern": r"\bmov(e|ing) to (alberta|ontario|manitoba|saskatchewan|another province|the yukon|a new province)\b",
+     "words": 'relocation notice of relocation change residence of child object to relocation best interests',
+     "everyday": 'move to another province', "targets": ['fla-046', 'fla-065', 'fla-066', 'fla-067', 'fla-068', 'fla-069', 'pcfr-080']},
+    {"pattern": r"\b(copy of|get a copy of|everything in) (my|the|all of my) (court )?file\b|\bsearch (a|the|my) (registry|court) file\b",
+     "words": 'who can search court files search a registry file court records copies',
+     "everyday": 'copy of my court file', "targets": ['pcfr-174']},
+    {"pattern": r"\b(tell|told) the judge what\b|\bwhat (she|he|they)(s| has) seen\b|\bcome (to court )?(and|to) tell\b",
+     "words": 'attendance of witnesses subpoena witness evidence does not comply',
+     "everyday": 'tell the judge what she saw', "targets": ['pcfr-118', 'pcfr-119']},
+    {"pattern": r"\bstart (a|my|the) (family )?case\b|\bwhere do i (even )?begin\b|\bwhat papers do i (fill|file)\b|\bhow do i start\b",
+     "words": 'registry which registry to use nearest child resides starting an application about a family law matter',
+     "everyday": 'start a case', "targets": ['pcfr-007']},
+    {"pattern": r"\bpay me too\b|\bspousal support\b|\bwe were together( for)? \d+ years\b|\bsupport for (me|myself) too\b",
+     "words": 'spouses marriage-like relationship lived with another person continuous period spousal support',
+     "everyday": 'pay me too', "targets": ['fla-003']},
+    {"pattern": r"\btook the (kids|children|child)\b|\bwon'?t bring them back\b|\bnot bring(ing)? (them|the kids|the children) back\b|\bkeep(ing)? the (kids|children) and won'?t\b",
+     "words": 'denial of parenting time or contact wrongful denial order without notice urgent protection order',
+     "everyday": 'took the kids', "targets": ['fla-061', 'fla-062', 'pcfr-067', 'fla-186']},
+    {"pattern": r"\brefus\w* to go to (his|her|their)\b|\bwon'?t go to (his|her|their) (dad|mom|father|mother|place)\b",
+     "words": "child's views child's evidence how child's evidence is received views of the child",
+     "everyday": "won't go to his dad's", "targets": ['fla-202', 'fla-211', 'pcfr-161']},
+]
+
+
+def all_plain_word_entries() -> list[dict]:
+    """The shipped 40 entries plus this layer's extra ways of
+    saying it, in that order."""
+    return PLAIN_WORD_ENTRIES + EXTRA_PLAIN_WORD_ENTRIES
+
+
+def match_all_entries(question: str) -> list[dict]:
+    """The entries of the combined list whose pattern matches the
+    question, in list order, each with its position as 'index'."""
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("question must be non-empty text")
+    plain = _normalize_words(question)
+    found = []
+    for index, entry in enumerate(all_plain_word_entries()):
+        if re.search(_normalize_words(entry["pattern"]), plain, re.IGNORECASE):
+            found.append({**entry, "index": index})
+    return found
+
+
+def load_word_list_bulk(db_path, case_id: str) -> dict:
+    """Load the combined word list into the passage term catalog
+    for one case's passages, as uncertified terms — the same rows
+    load_plain_word_list writes, but with the database opened
+    once instead of once per term and passage. Loading twice
+    loads nothing the second time."""
+    conn = passages._ensure(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT passage_id, doc_id, section FROM psg_passages WHERE case_id = ?",
+            (case_id,)).fetchall()
+        by_ref: dict[str, list[int]] = {}
+        for passage_id, doc_id, section in rows:
+            ref = _passage_ref(doc_id, section)
+            if ref:
+                by_ref.setdefault(ref, []).append(passage_id)
+        existing = set(conn.execute(
+            "SELECT term, synonym, passage_id FROM psg_terms").fetchall())
+        loaded = already = 0
+        skipped = []
+        inserts = []
+        for entry in all_plain_word_entries():
+            targets = [ref for ref in entry["targets"] if ref in by_ref]
+            if not targets:
+                skipped.append(entry["everyday"])
+                continue
+            words = set()
+            for phrase in (entry["words"], entry["everyday"]):
+                words.update(passages._words(str(phrase)))
+            for ref in targets:
+                for passage_id in by_ref[ref]:
+                    for word in words:
+                        key = (entry["words"], word, passage_id)
+                        if key in existing:
+                            already += 1
+                            continue
+                        existing.add(key)
+                        inserts.append((entry["words"], word, passage_id))
+                        loaded += 1
+        with conn:
+            conn.executemany(
+                "INSERT INTO psg_terms (term, synonym, passage_id, certified, certified_by)"
+                " VALUES (?, ?, ?, 0, NULL)", inserts)
+        return {"status": "LOADED", "terms_added": loaded,
+                "already_loaded": already,
+                "entries_without_passages": skipped, "certified": False,
+                "shown_as": "not checked"}
+    finally:
+        conn.close()
+
+
+def _certified_map(db_path) -> dict:
+    """One query: each catalog term with whether a person has
+    certified any of its rows."""
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        try:
+            rows = conn.execute(
+                "SELECT term, MAX(certified) FROM psg_terms GROUP BY term").fetchall()
+        except sqlite3.Error:
+            return {}
+        return {term: bool(certified) for term, certified in rows}
+    finally:
+        conn.close()
+
+
+def ask_question(db_path, case_id: str, question: str, *,
+                 today: str | None = None) -> dict:
+    """One question in everyday words, answered from the shipped
+    law (uclrcde_law) plus the case's own locked passages.
+
+    Same shape as ask_in_your_own_words, with three differences
+    from apccs #626: the database is opened a handful of times, not
+    once per term and passage; a match no entry points at is shown
+    only when the rule's own words genuinely meet the question's —
+    a weak match is answered "nothing fits", never with an
+    unrelated rule; and every result carries 'law' (when the law
+    was last compared with BC Laws), with 'law_warning' first when
+    that check is more than 60 days old."""
+    import uclrcde_law as law
+
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("question must be non-empty text")
+    on = today or datetime.date.today().isoformat()
+    status = law.law_status(on)
+    person = _library_entry(_NO_MATCH_PERSON_ID)
+
+    def with_law(result: dict) -> dict:
+        if status["stale"]:
+            warned = {"law_warning": status["warning"]}
+            warned.update(result)
+            warned["law"] = status
+            return warned
+        result["law"] = status
+        return result
+
+    for pattern in _OUTCOME_PATTERNS:
+        if re.search(pattern, question, re.IGNORECASE):
+            _record_unanswered(db_path, case_id, question, "refused_outcome", on)
+            message = ("I can't say what a judge will decide, and I can't tell you "
+                       "what to choose. No app can. What I can do is show you the "
+                       "rules that are stored on this phone, in the law's own words, "
+                       "and point you to a person who can help.")
+            if status["stale"]:
+                message = status["warning"] + "\n\n" + message
+            return with_law({
+                "status": "REFUSED", "message": message,
+                "map": _map_offer(db_path, case_id), "person": person,
+                "recorded": True})
+    law.ensure_law(db_path)
+    entries = match_all_entries(question)
+    # The word list for the library's passages, loaded once (the
+    # terms are already there after the case starts; this is the
+    # cheap no-op check that keeps a bare database honest).
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        try:
+            term_rows = conn.execute(
+                "SELECT COUNT(*) FROM psg_terms t JOIN psg_passages p"
+                " ON p.passage_id = t.passage_id WHERE p.case_id = ?",
+                (law.LAW_CASE_ID,)).fetchone()[0]
+        except sqlite3.Error:
+            term_rows = 0
+    finally:
+        conn.close()
+    if not term_rows:
+        load_word_list_bulk(db_path, law.LAW_CASE_ID)
+    query = " ".join(entry["words"] for entry in entries) if entries else question
+    found = []
+    seen_ids = set()
+    for scope in (law.LAW_CASE_ID, case_id):
+        outcome = passages.search_passages(db_path, scope, query, limit=25)
+        for hit in outcome["results"]:
+            if hit["passage_id"] not in seen_ids:
+                seen_ids.add(hit["passage_id"])
+                found.append(hit)
+    conn = core.open_uclrcde_db(db_path)
+    try:
+        case_of = {pid: cid for pid, cid in conn.execute(
+            "SELECT passage_id, case_id FROM psg_passages").fetchall()}
+    finally:
+        conn.close()
+    hits = []
+    for hit in found:
+        if case_of.get(hit["passage_id"]) not in (law.LAW_CASE_ID, case_id):
+            continue
+        ref = _passage_ref(hit["doc_id"], hit["section"])
+        if ref:
+            hits.append({**hit, "ref": ref})
+    backing: dict[str, int] = {}
+    for entry in entries:
+        for ref in entry["targets"]:
+            backing[ref] = backing.get(ref, 0) + 1
+    if hits:
+        # A weak match is not an answer: a rule no entry points at
+        # is shown only when its own words share at least three of
+        # the question's content words. (Two is not enough on the
+        # full law: "how much child support should he be paying"
+        # shares exactly two stems with three sections that do not
+        # answer it, and the honest reply there is "nothing fits".
+        # The shipped list's entries pointing at a rule are the
+        # person's own directions and are trusted as before.)
+        content = _stem_words(question) - _STOPWORDS
+        hits = [hit for hit in hits
+                if hit["ref"] in backing
+                or len(content & _stem_words(hit["text"])) >= 3]
+    hits.sort(key=lambda hit: (0, -backing[hit["ref"]]) if hit["ref"] in backing
+              else (1, 0))
+    seen: set[str] = set()
+    top = []
+    for hit in hits:
+        if hit["ref"] in seen:
+            continue
+        seen.add(hit["ref"])
+        top.append(hit)
+        if len(top) == 3:
+            break
+    certified = _certified_map(db_path)
+    matched = [{"everyday": entry["everyday"], "laws_words": entry["words"],
+                "certified": certified.get(entry["words"], False),
+                "shown_as": "certified" if certified.get(entry["words"], False)
+                else "not checked"}
+               for entry in entries]
+    if not top:
+        _record_unanswered(db_path, case_id, question, "no_match", on)
+        message = ("Nothing in the rules stored on this phone fits that question. "
+                   "I won't guess. The map shows the whole case, and a person can "
+                   "help. Your question is kept on this phone, so you can send it "
+                   "through the feedback link — with names taken out first — and "
+                   "that is how the word list grows.")
+        if status["stale"]:
+            message = status["warning"] + "\n\n" + message
+        return with_law({
+            "status": "NO_MATCH", "message": message,
+            "matched": matched, "answers": [],
+            "map": _map_offer(db_path, case_id), "person": person,
+            "recorded": True})
+    answers = []
+    for hit in top:
+        family, _section = _ref_parts(hit["ref"])
+        law_name, kind_word = _FAMILY_NAMES[family]
+        number = hit["section"].split()[0].rstrip(".,") if hit["section"] else ""
+        via = None
+        for entry, shown in zip(entries, matched):
+            if hit["ref"] in entry["targets"]:
+                via = shown
+                break
+        answers.append({
+            "ref": hit["ref"],
+            "rule": f"{law_name}, {kind_word.lower()} {number}",
+            "pinpoint": hit["pinpoint"],
+            "text": hit["text"],
+            "date": hit["in_force_from"] or "date not recorded",
+            "in_force_to": hit["in_force_to"],
+            "matched_via": via,
+            "guide": _library_entry(_GUIDE_ID[family]),
+            "person": _library_entry(_PERSON_ID[family]),
+        })
+    return with_law({"status": "OK", "question": question, "matched": matched,
+                     "answers": answers, "notice": core.LEGAL_INFORMATION_NOTICE})
