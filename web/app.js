@@ -18,8 +18,7 @@ if ('serviceWorker' in navigator) {
 
 fetch('version.json').then(r => r.json()).then(v => {
   el('version').textContent =
-    'Engine built ' + v.built + ' \u00b7 fingerprint ' + v.engine_fingerprint.slice(0, 12) +
-    ' \u00b7 ' + v.engine_files + ' engine files, ' + v.python_files + ' library files';
+    'Engine built ' + v.built + ' \u00b7 fingerprint ' + v.engine_fingerprint.slice(0, 12);
 }).catch(() => { el('version').textContent = 'unknown (version.json missing)'; });
 
 const isIPhone = /iphone|ipad|ipod/i.test(navigator.userAgent);
@@ -134,8 +133,8 @@ async function bootLock() {
   } else {
     el('lock-title').textContent = 'Pick a passphrase';
     el('lock-text').textContent =
-      'Everything you do here is kept on this device, sealed with a passphrase only you know. ' +
-      'Pick it now, before your first case. No passphrase, no way back: write it down somewhere safe.';
+      'Everything here is kept on this device, sealed with a passphrase only you know. ' +
+      'Pick it now. No passphrase, no way back: write it down somewhere safe.';
     el('lock-go').textContent = 'Start';
   }
   el('lock').hidden = false;
