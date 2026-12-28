@@ -453,3 +453,26 @@ def restore_drive(drive_dir, passphrase: str, target_db, *, at: str | None = Non
             "restored_at": restored_on,
             "needs_internet": ["app updates", "any outside account sign-in you chose to use"],
             "drive_ready": check_drive(drive)["ready"]}
+
+
+# ---------------------------------------------------------------- B32 job 2: not on this phone
+# Existing bytes above are unchanged. A drive folder inside the app's
+# own folder is on the same phone, in the program's own storage — a
+# person who typed the name of their USB stick and landed here was
+# told MADE while the copy sat inside the app. Refuse it plainly.
+
+_B32_PREV_MAKE_DRIVE = make_drive
+
+
+def make_drive(db_path, drive_dir, passphrase: str, *, settings_json: str | None = None,
+               app_root=None, at: str | None = None) -> dict:
+    """B32 layer: refuse a drive folder inside the app's own folder, then make the drive as before."""
+    root = Path(app_root) if app_root else Path(__file__).resolve().parent.parent
+    target = Path(drive_dir).resolve()
+    home = root.resolve()
+    if target == home or home in target.parents:
+        raise _bad("DR_SAME_PHONE", "that folder is inside the app's own folder, on this phone. "
+                                    "The copy would sit inside the program, not on your drive. "
+                                    "Pick the SD card or USB stick itself and try again.")
+    return _B32_PREV_MAKE_DRIVE(db_path, drive_dir, passphrase,
+                                settings_json=settings_json, app_root=app_root, at=at)

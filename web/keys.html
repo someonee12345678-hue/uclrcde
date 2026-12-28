@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your sources and free keys</title>
+<link rel="stylesheet" href="style.css">
+<script src="keys.js" defer></script>
+</head>
+<body class="keys-page">
+<main class="keys-layout">
+  <header class="keys-heading">
+    <h1>Your sources and free keys</h1>
+    <a href="/index.html">Legal workspace</a>
+  </header>
+  <p id="notice">Notice: this is procedural legal information, not legal advice. Check every step and deadline against the court's own rules, and speak to a lawyer, duty counsel or legal aid where you can.</p>
+  <p id="keys-message" role="status" aria-live="polite">Loading sources.</p>
+  <section id="vault-retirement" class="keys-panel" aria-labelledby="vault-heading" hidden>
+    <h2 id="vault-heading">Saved vault unavailable</h2>
+    <p id="vault-folder"></p>
+    <p id="vault-warning"></p>
+    <label for="confirm-retirement" class="keys-confirm">
+      <input type="checkbox" id="confirm-retirement"> I will replace the old key with the provider.
+    </label>
+    <button type="button" id="retire-vault" disabled>Retire this vault</button>
+  </section>
+  <section id="keyless-options" aria-labelledby="keyless-heading" hidden>
+    <h2 id="keyless-heading">What works without a key</h2>
+    <p id="source-next-step"></p>
+    <dl id="keyless-routes" class="keys-routes"></dl>
+  </section>
+  <section id="source-options" aria-labelledby="sources-heading" hidden>
+    <h2 id="sources-heading">Sources</h2>
+    <p id="replacement-vault" hidden></p>
+    <div id="source-cards" class="keys-grid"></div>
+  </section>
+</main>
+</body>
+</html>

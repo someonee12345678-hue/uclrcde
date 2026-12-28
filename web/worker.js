@@ -1,73 +1,10 @@
-// Runs the legal engine's own Python code on this device, away from the screen so the page never freezes.
-// Nothing is sent anywhere: the 3,000 made-up pages are built here, kept in this page's memory, and gone when it closes.
-// Python itself is Pyodide 314.0.8. Its files sit beside this page, so nothing is fetched from another site.
-// Added for the build (the tried code from the issue is otherwise unchanged in substance):
-//   - before the runtime runs, every Pyodide file listed in pyodide-fingerprints.json is hashed and checked;
-//   - messages for the person's own case: case_bytes (the whole case as bytes), case_open (put case bytes back),
-//     case_next (the next step and date, for the calendar file). The demo case below is the test bench.
+// The whole legal engine, on this device. It answers the same requests as the Termux edition, with the same Python, through the same one function.
+// apccs #625: the engine starts locked. The page holds the passphrase
+// and the sealed case; this worker holds the working copy in memory
+// only, and hands the page the case bytes after every change — the
+// page seals and stores them, and says so back, before the answer
+// goes out (save before answering). Nothing readable is stored here.
 import { loadPyodide } from './pyodide.mjs';
-
-const PY = `
-import sys, random, json, re
-sys.path.insert(0, '/c')
-import uclrcde_core as core, uclrcde_passages as passages
-DB = '/case.sqlite3'
-words = open('/c/words.txt').read().split(' ')
-random.seed(7)
-def page(d, p):
-    s = random.randrange(len(words) - 400)
-    return (f"Page {p}. " + ' '.join(words[s:s + 340]) + f". On {random.randint(1, 28)} March 202{random.randint(4, 6)} "
-            f"Alex Rivermoor paid \\${random.randint(100, 9999)} for item {d}-{p}.")
-PAPERS = [(f"PAPER-{d:03d}", '\\n\\n'.join(page(d, p) for p in range(1, 11))) for d in range(300)]
-core.init_uclrcde_db_and_register_matter(DB, 'T', 'Test', 'BC', 'PROVINCIAL COURT', 'RESPONDENT')
-
-def take_in(a, b):
-    for name, text in PAPERS[a:b]:
-        core.ingest_and_lock_legal_source_document(DB, 'T', name, name, text, 'EVIDENCE')
-        passages.index_document(DB, 'T', name)
-
-def closest(text, asked, n=36):
-    "The 36 words with the most of the words that were asked for."
-    w = text.split()
-    if len(w) <= n + 10:
-        return text
-    i = max(range(0, len(w) - n, 4), key=lambda i: len(asked & set(passages._words(' '.join(w[i:i + n])))))
-    return ('… ' if i else '') + ' '.join(w[i:i + n]) + ' …'
-
-def find(query):
-    "The engine's own search. For each result, also the part that fits best and the page it is on. Weaker matches are left out."
-    asked = set(passages._words(query))
-    out = []
-    for r in passages.search_passages(DB, 'T', query, limit=3)['results']:
-        parts = [m for m in re.finditer(r'[^.]+\\.?', r['text']) if m[0].strip()]
-        best = max(parts, key=lambda m: len(asked & set(passages._words(m[0]))))
-        d = int(r['doc_id'][6:])
-        before = PAPERS[d][1][:r['start'] + best.end()]
-        bit = closest(best[0].strip(), asked)
-        out.append({'paper': d + 1, 'page': int(re.findall(r'Page (\\d+)\\. ', before)[-1]), 'text': bit, 'hits': len(asked & set(passages._words(bit)))})
-    return json.dumps([r for r in out if r['hits'] == max(x['hits'] for x in out)])
-
-# five payments that appear only once in all 3,000 pages, for the test, and three more to try by hand
-every = re.findall(r'paid \\$(\\d+) for item (\\d+)-(\\d+)', ' '.join(t for _, t in PAPERS))
-amounts = [a for a, _, _ in every]
-once = [e for e in every if amounts.count(e[0]) == 1]
-random.seed(11)
-HIDDEN = random.sample(once, 8)
-json.dumps(HIDDEN)
-`;
-
-// The person's own case: the next step and date, read by the same engine.
-const PY_NEXT = `
-import uclrcde_home as home, json
-def case_next():
-    cases = home.list_cases(DB)['cases']
-    if not cases:
-        return json.dumps(None)
-    view = home.home_overview(DB, cases[0]['case_id'])
-    return json.dumps({'next_step': view.get('next_step'), 'next_date': view.get('next_date'),
-                       'stop': (view.get('stop') or {}).get('title')})
-`;
-
 // Python wants its library as one file. python.json holds the sources as readable text, and this puts them together.
 function library(files) {
   const enc = new TextEncoder(), table = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n; });
@@ -83,81 +20,71 @@ function library(files) {
   return URL.createObjectURL(new Blob([...body, ...index, record([[4, 0x06054b50], [2, 0], [2, 0], [2, files.length], [2, files.length], [4, size], [4, at], [2, 0]])]));
 }
 
-// Before the runtime runs: hash each listed Pyodide file and compare it with pyodide-fingerprints.json.
-// A file that does not match is refused, and the runtime never starts.
-async function checkRuntime() {
-  let prints;
-  try { prints = await (await fetch('pyodide-fingerprints.json')).json(); }
-  catch (e) { return; } // no list yet: the host records the fingerprints at build time (PYODIDE.md)
-  for (const [name, want] of Object.entries(prints)) {
-    const data = await (await fetch(name)).arrayBuffer();
-    const digest = await crypto.subtle.digest('SHA-256', data);
-    const got = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
-    if (got !== want) throw new Error('the Python runtime file ' + name + ' did not match its fingerprint, so it was not run');
-  }
-}
 
-const say = (kind, more) => postMessage({ kind, ...more });
-const since = t => Math.round(performance.now() - t) / 1000;
-let py, find, caseNext;
+const PY = `
+import sys, os, json
+sys.path.insert(0, '/app/code')
+import uclrcde_ui as ui, uclrcde_core as core
+DB = '/ws/uclrcde.sqlite3'
+config = {'db_path': DB, 'ui_dir': '/app/ui', 'port': 8530}
+handlers = ui.build_screen_handlers()
+def answer(method, path, headers, body):
+    headers = dict(headers.to_py()); headers['host'] = '127.0.0.1:8530'
+    if hasattr(body, 'to_py'): body = bytes(body.to_py())
+    elif body is None: body = b''
+    else: body = str(body).encode()
+    r = ui.handle_legal_request(config, {'method': method, 'path': path, 'headers': headers, 'body': body, 'client_ip': '127.0.0.1'}, handlers)
+    b = r['body'] if isinstance(r['body'], bytes) else str(r['body']).encode()
+    return [r['http_status'], json.dumps(r['headers']), b]
+def settle():
+    import sqlite3
+    if os.path.exists(DB):
+        conn = sqlite3.connect(DB)
+        conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        conn.close()
+`;
 
-try {
-  let t = performance.now();
-  const json = name => fetch(name).then(r => { if (!r.ok) throw new Error('could not load ' + name); return r.json(); });
-  const files = Promise.all([json('engine.json'), fetch('words.txt').then(r => r.text())]);
-  await checkRuntime();
-  py = await loadPyodide({ indexURL: new URL('./', import.meta.url).href, stdLibURL: library(await json('python.json')) });
-  const [code, words] = await files;
-  py.FS.mkdirTree('/c');
-  for (const [name, text] of code) py.FS.writeFile('/c/' + name, text);
-  py.FS.writeFile('/c/words.txt', words);
-  const hidden = JSON.parse(py.runPython(PY));
-  py.runPython(PY_NEXT);
-  caseNext = py.globals.get('case_next');
-  const came = performance.getEntriesByType('resource').reduce((n, e) => n + (e.transferSize || 0), 0); // real size of the download, 0 when it was already on the device
-  say('started', { s: since(t), mb: Math.round(came / 1e5) / 10 });
-
-  const takeIn = py.globals.get('take_in');
-  let work = 0;
-  for (let a = 0; a < 300; a += 5) {
-    t = performance.now(); takeIn(a, a + 5); work += performance.now() - t;
-    say('reading', { pages: (a + 5) * 10 });
-  }
-  say('read', { s: Math.round(work) / 1000 });
-
-  find = py.globals.get('find');
-  let right = 0; work = 0;
-  for (const [amount, d, p] of hidden.slice(0, 5)) {
-    t = performance.now(); const top = JSON.parse(find('paid $' + amount))[0]; work += performance.now() - t;
-    if (top && top.paper === +d + 1 && top.page === +p) right++;
-    say('looking', { right });
-  }
-  say('done', { right, s: Math.round(work / 5) / 1000, mb: Math.round(py._module.HEAP8.length / 1e6),
-    disk: Math.round(py.FS.stat('/case.sqlite3').size / 1e6), tries: hidden.slice(5).map(h => 'paid $' + h[0]) });
-} catch (e) { say('failed', { why: String(e && e.message || e).slice(0, 300) }); }
-
+const DB = '/ws/uclrcde.sqlite3';
+const queue = []; const savers = new Map(); let answer, py, unlocked = false, first = null;
+const ready = new Promise(ok => first = ok);
 onmessage = m => {
-  const data = m.data;
-  if (data && typeof data === 'object') {
-    try {
-      if (data.op === 'case_bytes') {
-        const bytes = py.FS.readFile('/case.sqlite3');
-        postMessage({ kind: 'case_bytes', bytes }, [bytes.buffer]);
-        return;
-      }
-      if (data.op === 'case_open') {
-        py.FS.writeFile('/case.sqlite3', new Uint8Array(data.bytes));
-        say('case_opened', {});
-        return;
-      }
-      if (data.op === 'case_next') {
-        say('case_next', { next: JSON.parse(caseNext()) });
-        return;
-      }
-    } catch (e) { say('failed', { why: String(e && e.message || e).slice(0, 300) }); return; }
-    return;
-  }
-  const t = performance.now();
-  try { say('found', { q: data, list: JSON.parse(find(data)), s: since(t) }); }
-  catch (e) { say('found', { q: data, list: [], s: since(t) }); }
+  const d = m.data;
+  if (d && d.control === 'stored') { const done = savers.get(d.for); if (done) { savers.delete(d.for); done(); } return; }
+  if (d && d.control === 'load') { begin(d.bytes); return; }
+  if (d && d.control === 'fresh') { begin(null); return; }
+  if (d && d.control === 'export') { settleDb(); postMessage({ exported: unlocked ? py.FS.readFile(DB) : null }); return; }
+  if (d && d.control === 'import') { py.FS.writeFile(DB, d.bytes); postMessage({ imported: true }); return; }
+  if (d && d.control === 'wipe') { for (const p of files('/ws')) py.FS.unlink(p); postMessage({ wiped: true }); return; }
+  queue.push(d); if (answer && unlocked) work();
 };
+const files = (d, out = []) => { for (const n of py.FS.readdir(d)) if (n !== '.' && n !== '..') { const p = d + '/' + n; py.FS.isDir(py.FS.stat(p).mode) ? files(p, out) : out.push(p); } return out; };
+function settleDb() { try { py.runPython('settle()'); } catch (e) { /* no database yet */ } }
+async function begin(bytes) {
+  await ready;
+  if (bytes) py.FS.writeFile(DB, bytes);
+  py.runPython("getattr(ui,'_b25b_load_bc_court_days',lambda d:None)(DB)");
+  unlocked = true;
+  postMessage({ ready: true });
+  work();
+}
+let busy = false;
+async function work() { if (busy) return; busy = true; while (queue.length) { const q = queue.shift(); try { const r = answer(q.method, q.path, q.headers, q.body ?? null), [status, headers, body] = r.toJs(); r.destroy(); if (q.method === 'POST' && status < 400) { settleDb(); await new Promise(done => { savers.set(q.id, done); postMessage({ saved: py.FS.readFile(DB), for: q.id }); }); } postMessage({ id: q.id, status, headers: JSON.parse(headers), body }); } catch (e) { postMessage({ id: q.id, status: 500, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: String(e).slice(-300) }) }); } } busy = false; }
+try {
+  const json = n => fetch(n).then(r => { if (!r.ok) throw new Error('missing ' + n); return r.json(); });
+  const prints = await json('pyodide-fingerprints.json');
+  for (const name of ['pyodide.mjs', 'pyodide.asm.mjs', 'pyodide.asm.wasm', 'pyodide-lock.json']) {
+    const r = await fetch(name); if (!r.ok) throw new Error('missing ' + name);
+    const digest = await crypto.subtle.digest('SHA-256', await r.arrayBuffer());
+    const hex = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+    if (prints[name] && prints[name] !== hex) throw new Error(name + ' did not match its fingerprint, so it was refused.');
+  }
+  const version = await json('version.json');
+  const partNames = version.python_parts || ['python.json'];
+  const [eng, uiFiles, ...libParts] = await Promise.all([json('engine.json'), json('ui.json'), ...partNames.map(n => json(n))]);
+  const lib = libParts.flat();
+  py = await loadPyodide({ indexURL: new URL('./', import.meta.url).href, stdLibURL: library(lib) });
+  for (const [name, text] of eng) { const p = '/app/code/' + name; py.FS.mkdirTree(p.slice(0, p.lastIndexOf('/'))); py.FS.writeFile(p, text); }
+  for (const [name, text] of uiFiles) { const p = '/app/' + name; py.FS.mkdirTree(p.slice(0, p.lastIndexOf('/'))); py.FS.writeFile(p, text); }
+  py.FS.mkdirTree('/ws'); py.FS.chmod('/ws', 0o700);
+  py.runPython(PY); answer = py.globals.get('answer'); first();
+} catch (e) { postMessage({ stopped: String(e && e.message || e).slice(-400) }); }
