@@ -17,6 +17,7 @@ const FILES = [
  "keys.js",
  "laws.json",
  "manifest.webmanifest",
+ "plain.js",
  "pyodide-fingerprints.json",
  "pyodide-lock.json",
  "pyodide.asm.mjs",
